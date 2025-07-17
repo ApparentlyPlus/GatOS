@@ -4,7 +4,7 @@
  * Provides functions to print characters, strings, integers, and hex values
  * directly to the VGA text buffer at memory address 0xB8000.
  * Supports colored text output and simple scrolling when printing new lines.
- * 
+ *
  * Author: u/ApparentlyPluss
  */
 

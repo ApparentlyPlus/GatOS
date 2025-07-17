@@ -2,10 +2,10 @@
  * mem.c - Basic heap memory management for GatOS
  *
  * This file provides a simple bump allocator implementation for dynamic memory
- * allocation within the kernel. The allocator assumes a flat memory model and 
- * uses linker-defined symbols to locate the end of the BSS section as the starting 
+ * allocation within the kernel. The allocator assumes a flat memory model and
+ * uses linker-defined symbols to locate the end of the BSS section as the starting
  * point of the heap.
- * 
+ *
  * Author: u/ApparentlyPlus
  */
 

@@ -26,7 +26,7 @@ void kernel_main(void* mb_info) {
 
 	uint64_t heap_size = multiboot_detect_heap(mb_info);
 	heap_init(heap_size);
-	
+
 	print_set_color(PRINT_COLOR_LIGHT_GREEN, PRINT_COLOR_BLACK);
 	print_str("[+] 32 KiB of memory reserved for the kernel stack\n");
 	print_str("[+] Heap initialized with size: ");
@@ -50,7 +50,7 @@ void print_banner(){
 	print_str("\nG a t O S   K e r n e l  ");
 	print_str(KERNEL_VERSION);
 	print_str("\n\n");
-	
+
 	print_set_color(PRINT_COLOR_YELLOW, PRINT_COLOR_BLACK);
 	print_str("This is a 64-bit long mode kernel!\n");
 	print_str("Currently in VGA text mode, for testing.\n");
