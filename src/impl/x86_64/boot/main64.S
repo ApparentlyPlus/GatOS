@@ -55,7 +55,7 @@ upper_memory:
     //movabs [PML4], rax /* Remove the lower mapping after mapping video! */
     //mov rax, cr3
     //mov cr3, rax  # Flush TLB
-    
+
     # RDI contains the multiboot information
     # which is passed from the bootloader.
     # It is handled by the kernel as an argument.

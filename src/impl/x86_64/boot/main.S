@@ -107,7 +107,7 @@ check_long_mode:
 	cpuid
 	test edx, 1 << 29
 	jz .no_long_mode
-	
+
 	ret
 .no_long_mode:
 	mov al, 'L'    # Error code 'L'
@@ -128,7 +128,7 @@ setup_page_tables:
     mov eax, offset V2P(PDPT) 
     or eax, 0b11
     mov dword ptr [V2P(PML4)], eax
-    
+
     # PML4[511] entry also points to the same PDPT table (for higher half)
     mov dword ptr [V2P(PML4) + 511 * 8], eax
 
