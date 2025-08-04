@@ -1,0 +1,12 @@
+/*
+ * misc.h - Miscellaneous kernel utilities
+ *
+ * Author: u/ApparentlyPlus
+ */
+
+#include <stdint.h>
+
+void print_banner(char* KERNEL_VERSION);
+void check_kernel_position();
+uintptr_t get_rip();
+int int_to_str(int num, char *str);
