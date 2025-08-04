@@ -1,3 +1,9 @@
+/*
+ * multiboot2.h - Multiboot 2 specification definitions
+ *
+ * Author: u/ApparentlyPlus
+ */
+
 #pragma once
 #include <stdint.h>
 #include <stddef.h>

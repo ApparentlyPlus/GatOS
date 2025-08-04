@@ -1,3 +1,9 @@
+/*
+ * paging.h - Page table management definitions
+ *
+ * Author: u/ApparentlyPlus
+ */
+
 #define HH_BASE 0xFFFFFFFF80000000
 
 #ifdef __ASSEMBLER__

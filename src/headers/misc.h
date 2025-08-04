@@ -1,3 +1,9 @@
+/*
+ * misc.h - Miscellaneous kernel utilities
+ *
+ * Author: u/ApparentlyPlus
+ */
+
 #include <stdint.h>
 
 void print_banner(char* KERNEL_VERSION);
