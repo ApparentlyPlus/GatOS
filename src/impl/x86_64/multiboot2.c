@@ -251,10 +251,11 @@ const char* multiboot_get_command_line(multiboot_parser_t* parser) {
     return parser->command_line;
 }
 
-/*
- * multiboot_get_total_memory - Returns total usable memory
- */
-uint64_t multiboot_get_total_memory(multiboot_parser_t* parser) {
+uint64_t multiboot_get_total_RAM(multiboot_parser_t* parser, int measurementUnit) {
+    return (multiboot_get_highest_physical_address(parser) - (uint64_t)(uintptr_t)&KPHYS_START)/measurementUnit;
+}
+
+uint64_t multiboot_get_highest_physical_address(multiboot_parser_t* parser) {
     if (!parser->memory_map || parser->memory_map_length == 0) {
         return 0;
     }
@@ -266,7 +267,7 @@ uint64_t multiboot_get_total_memory(multiboot_parser_t* parser) {
         uint32_t type;
 
         if (multiboot_get_memory_region(parser, i, &start, &end, &type) == 0) {
-            if (end > highest_addr) {
+            if (end > highest_addr && type == MULTIBOOT_MEMORY_AVAILABLE) {
                 highest_addr = end;
             }
         }
@@ -430,9 +431,9 @@ void multiboot_dump_info(multiboot_parser_t* parser) {
     print_int((int)((kernel_end - kernel_start) / 1024));
     print(" KiB)\n");
 
-    uint64_t total_mem = multiboot_get_total_memory(parser);
+    uint64_t total_mem = multiboot_get_total_RAM(parser, MEASUREMENT_UNIT_MB);
     print("[MB2] Total memory: ");
-    print_int((int)(total_mem / (1024 * 1024)));
+    print_int((int)total_mem);
     print(" MiB\n");
 
     print("[MB2] Available memory ranges: ");
