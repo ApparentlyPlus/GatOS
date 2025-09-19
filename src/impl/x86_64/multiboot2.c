@@ -4,11 +4,12 @@
  * Author: u/ApparentlyPlus
  */
 
-#include "memory/paging.h"
-#include "libc/string.h"
-#include "multiboot2.h"
-#include "print.h"
+#include <memory/paging.h>
+#include <libc/string.h>
+#include <multiboot2.h>
+#include <print.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 static multiboot_tag_t* get_next_tag(multiboot_tag_t* tag) {
     uintptr_t addr = (uintptr_t)tag;
