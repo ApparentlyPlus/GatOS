@@ -1,5 +1,10 @@
 /*
- * pmm.h - Physical Memory Manager (Buddy Allocator)
+ * pmm.h - Physical Memory Manager
+ *
+ * Buddy allocator over the PHYSMAP region. Internals use virtual addresses, the public
+ * API deals in physical ones.
+ *
+ * Must be initialized FIRST, before the slab allocator and the VMM.
  *
  * Author: u/ApparentlyPlus
  */
@@ -19,8 +24,7 @@
 #define PMM_MAX_ORDERS 32
 #endif
 
-// Return type
-
+// Return codes
 typedef enum {
     PMM_OK = 0,
     PMM_ERR_OOM,           // out of memory (no block large enough)
