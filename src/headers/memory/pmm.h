@@ -76,3 +76,14 @@ uint64_t pmm_min_block_size(void);
 void pmm_get_stats(pmm_stats_t* out_stats);
 void pmm_dump_stats(void);
 bool pmm_verify_integrity(void);
+
+
+
+/*
+ * Notes on improving the PMM in the future:
+ *
+ * Coalescing only goes upward on free. Could check whether the freed block can merge with its
+ * buddy even when the buddy sits in a higher-order list.
+ *
+ * Can't think of anything else now ~u/ApparentlyPlus
+ */
