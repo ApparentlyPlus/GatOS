@@ -11,8 +11,8 @@
 #include <arch/x86_64/multiboot2.h>
 #include <arch/x86_64/cpu/cpu.h>
 
-#include <kernel/drivers/vga_console.h>
-#include <kernel/drivers/vga_stdio.h>
+#include <kernel/drivers/console.h>
+#include <kernel/drivers/stdio.h>
 #include <kernel/drivers/serial.h>
 #include <kernel/memory/heap.h>
 #include <kernel/memory/slab.h>
@@ -24,7 +24,7 @@
 #include <tests/tests.h>
 #include <libc/string.h>
 
-#define TOTAL_DBG 6
+#define TOTAL_DBG 8
 
 static uint8_t multiboot_buffer[8 * 1024];
 
@@ -32,10 +32,6 @@ static uint8_t multiboot_buffer[8 * 1024];
  * kernel_test - Main entry point for the GatOS kernel test build
  */
 void kernel_test(void* mb_info, char* KERNEL_VERSION) {
-
-	// Clear the console and print a welcome message
-	console_clear();
-	print_test_banner(KERNEL_VERSION);
 
 	// Serial Initialization
 	serial_init_port(COM1_PORT);
@@ -52,8 +48,7 @@ void kernel_test(void* mb_info, char* KERNEL_VERSION) {
 	multiboot_parser_t multiboot = {0};
     multiboot_init(&multiboot, mb_info, multiboot_buffer, sizeof(multiboot_buffer));
 	if (!multiboot.initialized) {
-        console_set_color(CONSOLE_COLOR_RED, CONSOLE_COLOR_BLACK);
-       	printf("[KERNEL] Failed to initialize multiboot2 parser!\n");
+        LOGF("[KERNEL] Failed to initialize multiboot2 parser!\n");
     	return;
     }
 
@@ -63,41 +58,49 @@ void kernel_test(void* mb_info, char* KERNEL_VERSION) {
 	unmap_identity();
 	build_physmap();
 
-    console_set_color(CONSOLE_COLOR_GREEN, CONSOLE_COLOR_BLACK);
-    printf("[+] Kernel initialization succeded!\n\n");
-    QEMU_LOG("Kernel initialization succeeded!", TOTAL_DBG);
-    console_set_color(CONSOLE_COLOR_WHITE, CONSOLE_COLOR_BLACK);
-
 	// Run tests for each subsystem
 
 	pmm_status_t pmm_status = pmm_init(get_kend(false) + PAGE_SIZE, PHYSMAP_V2P(get_physmap_end()), PAGE_SIZE);
 	if(pmm_status != PMM_OK){
-        console_set_color(CONSOLE_COLOR_RED, CONSOLE_COLOR_BLACK);
-        printf("[PMM] Failed to initialize physical memory manager, error code: %d\n", pmm_status);
+        LOGF("[PMM] Failed to initialize physical memory manager, error code: %d\n", pmm_status);
 		return;
 	}
+
+    QEMU_LOG("PMM Initialized (Tests deferred)", TOTAL_DBG);
+
+	slab_status_t slab_status = slab_init();
+	if(slab_status != SLAB_OK){
+        LOGF("[Slab] Failed to initialize slab allocator, error code: %d\n", slab_status);
+		return;
+	}
+    QEMU_LOG("Slab Initialized (Tests deferred)", TOTAL_DBG);
+
+	vmm_status_t vmm_status = vmm_kernel_init(get_kend(true) + PAGE_SIZE, 0xFFFFFFFFFFFFF000);
+	if(vmm_status != VMM_OK){
+        LOGF("[VMM] Failed to initialize virtual memory manager, error code: %d\n", vmm_status);
+		return;
+	}
+    QEMU_LOG("VMM Initialized", TOTAL_DBG);
+
+    // --- CONSOLE INIT ---
+    // Now that VMM is ready, we can map the framebuffer
+    console_init(&multiboot);
+    console_clear();
+    print_test_banner(KERNEL_VERSION);
+
+    console_set_color(CONSOLE_COLOR_GREEN, CONSOLE_COLOR_BLACK);
+    printf("[+] Kernel initialization succeded! (Console Online)\n\n");
+    console_set_color(CONSOLE_COLOR_WHITE, CONSOLE_COLOR_BLACK);
+
+    // NOW run the tests in order
 
     printf("Running Kernel Physical Memory Manager tests...\n");
     test_pmm();
     QEMU_LOG("PMM Test Suite Completed", TOTAL_DBG);
 
-	slab_status_t slab_status = slab_init();
-	if(slab_status != SLAB_OK){
-        console_set_color(CONSOLE_COLOR_RED, CONSOLE_COLOR_BLACK);
-		printf("[Slab] Failed to initialize slab allocator, error code: %d\n", slab_status);
-		return;
-	}
-
     printf("Running Kernel Slab Allocator tests...\n");
     test_slab();
     QEMU_LOG("Slab Test Suite Completed", TOTAL_DBG);
-
-	vmm_status_t vmm_status = vmm_kernel_init(get_kend(true) + PAGE_SIZE, 0xFFFFFFFFFFFFF000);
-	if(vmm_status != VMM_OK){
-        console_set_color(CONSOLE_COLOR_RED, CONSOLE_COLOR_BLACK);
-		printf("[VMM] Failed to initialize virtual memory manager, error code: %d\n", vmm_status);
-		return;
-	}
 
     printf("Running Kernel Virtual Memory Manager tests...\n");
     test_vmm();
