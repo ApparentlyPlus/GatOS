@@ -1,7 +1,5 @@
 /*
- * input.h - Input Hub Header
- *
- * This file declares the system input hub interface that handles keyboard events and routes them to the appropriate TTY.
+ * input.h - System Input Hub Interface
  *
  * Author: u/ApparentlyPlus
  */
