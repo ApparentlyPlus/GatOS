@@ -122,6 +122,12 @@ void syscall_dispatcher(uint64_t syscall_num, uint64_t* registers) {
             sched_yield();
             break;
 
+        case SYS_SLEEP_MS: {
+            uint64_t ms = registers[9];
+            sched_sleep(ms);
+            break;
+        }
+
         default:
             LOGF("[SYSCALL] Unknown syscall: %lu from thread '%s' (PID %u)\n", 
                  syscall_num, current->name, current->process ? current->process->pid : 0);
