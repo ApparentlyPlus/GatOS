@@ -6,6 +6,7 @@
 
 #include <arch/x86_64/memory/paging.h>
 #include <kernel/memory/slab.h>
+#include <kernel/bitops.h>
 #include <kernel/memory/pmm.h>
 #include <kernel/sys/spinlock.h>
 #include <kernel/debug.h>
@@ -163,11 +164,6 @@ static inline bool validate_free_obj(slab_free_obj_t* obj) {
 #pragma endregion
 
 #pragma region Internal Functions
-
-/*
- * is_pow2_u64 - check power-of-two (kept simple)
- */
-static inline bool is_pow2_u64(uint64_t x) { return x && ((x & (x - 1)) == 0); }
 
 static void slab_remove_from_list(slab_t** list_head, slab_t* slab) {
     if (!slab) return;
