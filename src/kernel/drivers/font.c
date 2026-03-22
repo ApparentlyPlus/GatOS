@@ -1,14 +1,14 @@
 #include <kernel/drivers/font.h>
 
-static psf1_font_t g_current_font;
+static psf1_font_t cur_font;
 
 void font_init(void) {
-    g_current_font.header = (psf1_header_t*)(uintptr_t)vga_font;
-    g_current_font.glyph_buffer = (void*)(uintptr_t)(vga_font + sizeof(psf1_header_t));
+    cur_font.header = (psf1_header_t*)(uintptr_t)vga_font;
+    cur_font.glyph_buffer = (void*)(uintptr_t)(vga_font + sizeof(psf1_header_t));
 }
 
 psf1_font_t* font_get_current(void) {
-    return &g_current_font;
+    return &cur_font;
 }
 
 // Unicode to CP437 Mapping Table

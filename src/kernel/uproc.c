@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 /*
- * donut - Renders a spinning ASCII donut in the console using only syscalls.
+ * donut - Renders a spinning ASCII donut in the console using only syscalls
  */
 void donut(void) {
     syscall_tty_ctrl(TTY_CTRL_CURSOR, 0); // Hide cursor for better aesthetics
@@ -92,7 +92,7 @@ void donut(void) {
 }
 
 /*
- * demo_threadA - Prints sqrt(i) for i in [1, 10], then exits.
+ * demo_threadA - Prints sqrt(i) for i in [1, 10], then exits
  */
 void demo_threadA(void* arg) {
     (void)arg;
@@ -103,7 +103,7 @@ void demo_threadA(void* arg) {
 }
 
 /*
- * demo_threadB - mmap/munmap, then touch the page on purpose to take a page fault.
+ * demo_threadB - mmap/munmap, then touch the page on purpose to take a page fault
  */
 void demo_threadB(void* arg) {
     (void)arg;

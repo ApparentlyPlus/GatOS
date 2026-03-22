@@ -1,7 +1,7 @@
 /*
  * gdt.h - Global Descriptor Table and TSS definitions
  *
- * Author: ApparentlyPlus
+ * Author: u/ApparentlyPlus
  */
 
 #ifndef GDT_H

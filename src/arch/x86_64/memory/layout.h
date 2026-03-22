@@ -1,7 +1,7 @@
 /*
  * layout.h - Memory layout definitions
  *
- * Author: ApparentlyPlus
+ * Author: u/ApparentlyPlus
  */
 
 #pragma once

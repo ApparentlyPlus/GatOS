@@ -1,7 +1,7 @@
 /*
  * syscall.h - Syscall interface definitions
  *
- * Author: ApparentlyPlus
+ * Author: u/ApparentlyPlus
  */
 
 #pragma once
