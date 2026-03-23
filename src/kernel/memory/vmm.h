@@ -1,7 +1,7 @@
 /*
  * vmm.h - Virtual Memory Manager
  *
- * Each instance owns a page table and a VM object list. NULL = kernel VMM in
+ * Each instance owns a page table and a sorted tree of vm_objects. NULL = kernel VMM in
  * all public APIs. Init order: PMM → slab → VMM.
  *
  * Author: u/ApparentlyPlus

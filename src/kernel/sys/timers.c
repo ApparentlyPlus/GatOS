@@ -195,7 +195,7 @@ static void timer_calibrate_all(void) {
     uint64_t lapic_ticks_per_ms = (lapic_start - lapic_end) / CALIBRATE_MS;
     tsc_tpm = (tsc_end - tsc_start) / CALIBRATE_MS;
 
-    lapic_timer_set_calibration(lapic_ticks_per_ms);
+    lapic_set_tpm(lapic_ticks_per_ms);
 
     LOGF("[TIMER] LAPIC: %lu ticks/ms, TSC: %lu ticks/ms\n", 
          lapic_ticks_per_ms, tsc_tpm);
@@ -218,7 +218,7 @@ void timer_init(void) {
     irq_register(INT_FIRST_INTERRUPT, (irq_handler_t)timer_handler);
     ioapic_unmask(0);
 
-    // Start the Local APIC timer in periodic mode (10ms interval) for scheduling
+    // kick off the LAPIC timer, 10ms periodic for preemption
     lapic_timer_periodic(10000, INT_FIRST_INTERRUPT);
 
     // Check for TSC Deadline support

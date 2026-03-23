@@ -79,7 +79,7 @@ struct slab_cache {
 
     spinlock_t lock;
 
-    slab_cache_stats_t stats;
+    cache_stats_t stats;
     slab_cache_t* next;
 };
 
@@ -176,8 +176,8 @@ static void slab_remove_from_list(slab_t** list_head, slab_t* slab) {
         slab->next->prev = slab->prev;
     }
 
-    slab->next    = NULL;
-    slab->prev    = NULL;
+    slab->next = NULL;
+    slab->prev = NULL;
     slab->list_id = SLAB_LIST_NONE;
 }
 
@@ -188,8 +188,8 @@ static void slab_add_to_list(slab_t** list_head, slab_t* slab, uint8_t list_id) 
     if (!slab) return;
 
     slab->list_id = list_id;
-    slab->next    = *list_head;
-    slab->prev    = NULL;
+    slab->next = *list_head;
+    slab->prev = NULL;
 
     if (*list_head) {
         (*list_head)->prev = slab;
@@ -474,7 +474,7 @@ slab_cache_t* slab_cache_create(const char* name, size_t obj_size,
 
     spinlock_init(&cache->lock, "slab_cache");
 
-    kmemset(&cache->stats, 0, sizeof(slab_cache_stats_t));
+    kmemset(&cache->stats, 0, sizeof(cache_stats_t));
 
     cache->next = caches;
     caches = cache;
@@ -722,7 +722,7 @@ slab_status_t slab_free(slab_cache_t* cache, void* obj) {
 
 #pragma region Statistics and Debugging
 
-void slab_cache_stats(slab_cache_t* cache, slab_cache_stats_t* out_stats) {
+void slab_cache_stats(slab_cache_t* cache, cache_stats_t* out_stats) {
     if (!cache_validate(cache) || !out_stats) return;
     bool flags = spinlock_acquire(&cache->lock);
     *out_stats = cache->stats;
