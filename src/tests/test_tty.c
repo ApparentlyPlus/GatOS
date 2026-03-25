@@ -1,7 +1,8 @@
 /*
  * test_tty.c - TTY Subsystem Validation Suite
  *
-/
+ * Author: Claude Code
+ */
 
 #include <kernel/drivers/tty.h>
 #include <kernel/drivers/console.h>

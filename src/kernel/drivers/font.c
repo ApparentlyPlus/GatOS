@@ -1,3 +1,9 @@
+/*
+ * font.c - Font Driver
+ *
+ * Author: u/ApparentlyPlus
+ */
+
 #include <kernel/drivers/font.h>
 
 static psf1_font_t cur_font;
@@ -11,7 +17,9 @@ psf1_font_t* font_get_current(void) {
     return &cur_font;
 }
 
-// Unicode to CP437 Mapping Table
+/*
+ * unicode_to_cp437 - Convert a Unicode codepoint to a CP437 glyph index
+ */
 uint8_t unicode_to_cp437(uint32_t codepoint) {
     if (codepoint < 128) return (uint8_t)codepoint;
     switch (codepoint) {

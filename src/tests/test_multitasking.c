@@ -1,7 +1,8 @@
 /*
  * test_multitasking.c - Scheduler and Process/Thread Validation Suite
  *
-/
+ * Author: Claude Code
+ */
 
 #include <kernel/sys/process.h>
 #include <kernel/sys/scheduler.h>

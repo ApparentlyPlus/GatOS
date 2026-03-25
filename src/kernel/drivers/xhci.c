@@ -1,5 +1,11 @@
 /*
  * xhci.c - eXtensible Host Controller Interface Driver
+ *
+ * Reference: the xHCI specification (rev 1.1) and the Linux kernel's xHCI driver
+ * (drivers/usb/host/, GPL-2.0). The Intel port routing sequence in bios_handoff()
+ * follows usb_enable_intel_xhci_ports() in drivers/usb/host/pci-quirks.c.
+ *
+ * Author: u/ApparentlyPlus
  */
 
 #include <kernel/drivers/xhci.h>
@@ -158,7 +164,9 @@ static trb_t wait_ev(xhci_hc_t *hc, uint8_t type, uint32_t tmo) {
  */
 static void bios_handoff(xhci_hc_t *hc, pci_dev_t *pci) {
     // Intel Port Routing (Panther Point / Lynx Point quirks)
-    // Routes switchable USB 2.0/3.0 ports from EHCI to xHCI.
+    // Routes switchable USB 2.0/3.0 ports from EHCI to xHCI
+
+    // I am not really proud of this code xD
     if (pci->vendor_id == 0x8086) {
         uint32_t usb3_mask = pci_read32(pci, 0xDC);
         pci_write32(pci, 0xD8, usb3_mask);

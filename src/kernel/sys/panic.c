@@ -64,6 +64,7 @@ void panic_c(const char* message, cpu_context_t* context)
     int i;
     int pad;
 
+    // Interrupts off so nothing else corrupts state or interleaves with the panic log
     intr_off();
     panic_log(message, context);
 
@@ -88,6 +89,7 @@ void panic_c(const char* message, cpu_context_t* context)
 
     con_crash_printf("[+] Reason: %s\n", message);
 
+    // If we have CPU context, print detailed register and error information
     if (context) {
         con_crash_printf("[+] Exception: %s (#%lu)\n",
                          exc_name(context->vector_number),

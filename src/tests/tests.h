@@ -1,5 +1,7 @@
 /*
  * tests.h - Header file for kernel functionality tests
+ *
+ * Author: Claude Code
  */
 
 #pragma once

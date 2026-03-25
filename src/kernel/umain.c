@@ -3,6 +3,8 @@
  *
  * Linked into the kernel high half (.text). uapps() sets up the demo process, the thread
  * entry points live in uproc.c.
+ *
+ * Author: u/ApparentlyPlus
  */
 
 #include <kernel/sys/scheduler.h>

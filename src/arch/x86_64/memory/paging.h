@@ -84,7 +84,7 @@
 #include <arch/x86_64/multiboot2.h>
 #include <stdbool.h>
 
-#define CEIL_DIV(x, y) (((x) + (y) - 1) / (y)) // this is hacky and must be removed eventually
+#define CEIL_DIV(x, y) (((x) + (y) - 1) / (y)) // this is hacky and must be removed eventually (it was never removed lol)
 
 /*
  * invlpg - Invalidate a single TLB entry for the given virtual address
@@ -124,33 +124,5 @@ static physmap_t physmap = {0};
 #endif
 
 /*
-
-Notes on improving Paging in the future:
-
-1. Memory Barriers for TLB Flushes
-
-flush_tlb() should include memory barriers for SMP safety:
-
-cvoid flush_tlb(void) {
-    __asm__ volatile("mfence" ::: "memory");  // Serialize
-    uint64_t cr3;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3) :: "memory");
-    __asm__ volatile("mov %0, %%cr3" :: "r"(cr3) : "memory");
-    __asm__ volatile("mfence" ::: "memory");  // Serialize
-}
-
-2. We should consider invlpg() instead of full TLB flush
-
-3. Consider PAT Support
-
-For MMIO regions, Page Attribute Table entries would give us finer control:
-
-#define PAGE_PAT          (1ULL << 7)
-#define PAGE_PAT_UC       0  // Uncacheable
-#define PAGE_PAT_WC       1  // Write-combining (good for framebuffers)
-#define PAGE_PAT_WT       4  // Write-through
-#define PAGE_PAT_WB       6  // Write-back
-
-4. Enable NX support by checking CPUID
-
-*/
+ * TODO: flush_tlb() should have an mfence around the cr3 reload for SMP safety.
+ */

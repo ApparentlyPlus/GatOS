@@ -2,6 +2,8 @@
  * stdlib.c - Subset of the C standard library for GatOS
  *
  * Boundary-tag allocator, one arena per mmap. Mirrors the kernel heap.c.
+ *
+ * Author: Claude Code
  */
 
 #include <ulibc/stdlib.h>

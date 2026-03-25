@@ -1,7 +1,8 @@
 /*
  * test_vmm.c - Virtual Memory Manager Validation Suite
  *
-/
+ * Author: Claude Code
+ */
 
 #include <arch/x86_64/memory/paging.h>
 #include <kernel/memory/pmm.h>

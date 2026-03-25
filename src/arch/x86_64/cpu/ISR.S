@@ -6,6 +6,8 @@
  * We save/restore the GPRs ourselves (no pusha/popa in long mode) on the stack. On entry
  * the cpu has already pushed an iret frame: ss, rsp, rflags, cs, rip, plus an error code
  * for some vectors.
+ *
+ * Author: u/ApparentlyPlus
  */
 
 .intel_syntax noprefix
@@ -54,7 +56,7 @@ generic_interrupt_handler:
     push r15
 
     // Call our C interrupt dispatcher
-    // Ensure 16-byte stack alignment at call boundary (SysV ABI)
+    // Ensure 16b stack alignment at call boundary (SysV ABI)
     mov rdi, rsp
     sub rsp, 8
     call interrupt_dispatcher

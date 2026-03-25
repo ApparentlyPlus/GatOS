@@ -1,7 +1,8 @@
 /*
  * test_spinlock.c - Spinlock Validation Suite
  *
-/
+ * Author: Claude Code
+ */
 
 #include <kernel/sys/spinlock.h>
 #include <arch/x86_64/cpu/interrupts.h>

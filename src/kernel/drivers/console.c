@@ -1,5 +1,12 @@
 /*
  * console.c - Framebuffer console implementation
+ *
+ * Lowest level of the output stack, TTY and friends sit on top of it.
+ *
+ * The con_crash_* API works without the rest of the console/TTY, which may be in an
+ * inconsistent state during a panic.
+ *
+ * Author: u/ApparentlyPlus
  */
 
 #include <kernel/drivers/console.h>

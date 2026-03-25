@@ -1,3 +1,9 @@
+/*
+ * serial.c - Serial port driver
+ *
+ * Author: u/ApparentlyPlus
+ */
+
 #include <kernel/drivers/serial.h>
 
 uint16_t get_port_base(serial_port_t port) {
