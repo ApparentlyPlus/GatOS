@@ -1,7 +1,7 @@
 /*
  * userspace.h - Utilities for hardcoded userspace execution
  *
- * Author: ApparentlyPlus
+ * Author: u/ApparentlyPlus
  */
 
 #pragma once

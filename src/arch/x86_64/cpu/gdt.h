@@ -1,11 +1,10 @@
 /*
  * gdt.h - Global Descriptor Table and TSS definitions
  *
- * Author: ApparentlyPlus
+ * Author: u/ApparentlyPlus
  */
 
-#ifndef GDT_H
-#define GDT_H
+#pragma once
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -66,6 +65,3 @@ typedef struct {
 
 void gdt_init(void);
 void tss_set_rsp0(uint64_t rsp);
-void tss_set_ist(int index, uint64_t rsp);
-
-#endif

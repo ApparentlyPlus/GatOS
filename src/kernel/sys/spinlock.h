@@ -1,7 +1,7 @@
 /*
  * spinlock.h - Spinlock Primitives
  *
- * Author: ApparentlyPlus
+ * Author: u/ApparentlyPlus
  */
 
 #pragma once

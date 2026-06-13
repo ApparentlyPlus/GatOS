@@ -1,7 +1,8 @@
 /*
  * pci.h - PCI/PCIe Subsystem
  *
-/
+ * Author: u/ApparentlyPlus
+ */
 
 #pragma once
 

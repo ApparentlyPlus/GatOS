@@ -29,8 +29,7 @@ static inline int bal(avl_node_t* n) {
 /*
  * Point the parent's child pointer (or tree->root) that held old_child at new_child instead.
  */
-static void relink(avl_tree_t* tree, avl_node_t* parent,
-                   avl_node_t* old_child, avl_node_t* new_child) {
+static void relink(avl_tree_t* tree, avl_node_t* parent, avl_node_t* old_child, avl_node_t* new_child) {
     if (!parent)
         tree->root = new_child;
     else if (parent->left == old_child)
@@ -162,9 +161,9 @@ avl_node_t* avl_ceil(avl_tree_t* tree, avl_node_t* key) {
     avl_node_t* n = tree->root, *res = NULL;
     while (n) {
         int c = tree->cmp(key, n);
-        if      (c > 0)            n = n->right;
+        if      (c > 0) n = n->right;
         else if (c < 0) { res = n; n = n->left; }
-        else            return n;
+        else return n;
     }
     return res;
 }

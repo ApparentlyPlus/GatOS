@@ -1,7 +1,8 @@
 /*
  * test_slab.c - Slab Allocator Validation Suite
  *
-/
+ * Author: Claude Code
+ */
 
 #include "tests.h"
 #include <kernel/debug.h>
@@ -13,33 +14,33 @@
 
 #pragma region Harness
 
-static int g_tests_total  = 0;
-static int g_tests_passed = 0;
+static int ntests  = 0;
+static int npass = 0;
 
 /* Caches registered during a test (for cleanup) */
 #define MAX_TR_CACHES 16
-static slab_cache_t* g_tr_caches[MAX_TR_CACHES];
-static int           g_tr_n = 0;
+static slab_cache_t* tr_caches[MAX_TR_CACHES];
+static int           tr_n = 0;
 
 static void tr_reg(slab_cache_t* c) {
-    if (c && g_tr_n < MAX_TR_CACHES)
-        g_tr_caches[g_tr_n++] = c;
+    if (c && tr_n < MAX_TR_CACHES)
+        tr_caches[tr_n++] = c;
 }
 
 static void tr_free(void) {
-    for (int i = 0; i < g_tr_n; i++) {
-        if (g_tr_caches[i]) slab_cache_destroy(g_tr_caches[i]);
+    for (int i = 0; i < tr_n; i++) {
+        if (tr_caches[i]) slab_cache_destroy(tr_caches[i]);
     }
-    g_tr_n = 0;
+    tr_n = 0;
 }
 
 static void run_test(const char* name, bool (*fn)(void)) {
-    g_tests_total++;
+    ntests++;
     LOGF("[TEST] %-40s ", name);
     if (!slab_is_initialized()) { LOGF("[SKIP] (slab not init)\n"); return; }
     bool pass = fn();
-    if (g_tr_n > 0) { LOGF("[WARN] leak (cleaning) ... "); tr_free(); }
-    if (pass) { g_tests_passed++; LOGF("[PASS]\n"); }
+    if (tr_n > 0) { LOGF("[WARN] leak (cleaning) ... "); tr_free(); }
+    if (pass) { npass++; LOGF("[PASS]\n"); }
     else       { LOGF("[FAIL]\n"); }
 }
 #pragma endregion
@@ -47,7 +48,7 @@ static void run_test(const char* name, bool (*fn)(void)) {
 #pragma region Helpers
 
 /* Unique counter so each test gets a fresh cache name */
-static int g_cache_seq = 0;
+static int cache_seq = 0;
 
 static slab_cache_t* mk_cache(const char* prefix, size_t obj_size, size_t align) {
     static char name[SLAB_CACHE_NAME_LEN];
@@ -55,7 +56,7 @@ static slab_cache_t* mk_cache(const char* prefix, size_t obj_size, size_t align)
     int n = 0;
     while (prefix[n] && n < 20) { name[n] = prefix[n]; n++; }
     name[n++] = '_';
-    int seq = ++g_cache_seq;
+    int seq = ++cache_seq;
     if (seq >= 100) { name[n++] = '0' + seq / 100; seq %= 100; }
     if (seq >= 10)  { name[n++] = '0' + seq / 10;  seq %= 10;  }
     name[n++] = '0' + seq;
@@ -306,7 +307,7 @@ static bool t_cycle(void) {
         *(uint64_t*)p = (uint64_t)i;
         TEST_ASSERT_STATUS(slab_free(c, p), SLAB_OK);
     }
-    slab_cache_stats_t st;
+    cache_stats_t st;
     slab_cache_stats(c, &st);
     TEST_ASSERT(st.active_objects == 0);
     return true;
@@ -349,7 +350,7 @@ static bool t_stats_null(void) {
 static bool t_cstats(void) {
     slab_cache_t* c = mk_cache("ts_cst", 32, 8);
     TEST_ASSERT(c != NULL);
-    slab_cache_stats_t st;
+    cache_stats_t st;
     slab_cache_stats(c, &st);
     TEST_ASSERT(st.active_objects == 0);
     TEST_ASSERT(st.total_allocs == 0);
@@ -363,7 +364,7 @@ static bool t_cstats_cnt(void) {
     for (int i = 0; i < 8; i++) {
         TEST_ASSERT_STATUS(slab_alloc(c, &ptrs[i]), SLAB_OK);
     }
-    slab_cache_stats_t st;
+    cache_stats_t st;
     slab_cache_stats(c, &st);
     TEST_ASSERT(st.total_allocs == 8);
     TEST_ASSERT(st.active_objects == 8);
@@ -520,7 +521,7 @@ static bool t_seq(void) {
         TEST_ASSERT(*(uint32_t*)p == (uint32_t)i);
         TEST_ASSERT_STATUS(slab_free(c, p), SLAB_OK);
     }
-    slab_cache_stats_t st;
+    cache_stats_t st;
     slab_cache_stats(c, &st);
     TEST_ASSERT(st.active_objects == 0);
     TEST_ASSERT(st.total_allocs == 2000);
@@ -538,7 +539,7 @@ static bool t_batch_rev(void) {
     }
     for (int i = 127; i >= 0; i--)
         TEST_ASSERT_STATUS(slab_free(c, ptrs[i]), SLAB_OK);
-    slab_cache_stats_t st;
+    cache_stats_t st;
     slab_cache_stats(c, &st);
     TEST_ASSERT(st.active_objects == 0);
     return true;
@@ -556,7 +557,7 @@ static bool t_recreate(void) {
     slab_cache_t* c2 = slab_cache_create("ts_realloc_pat", 32, 8);
     tr_reg(c2);
     TEST_ASSERT(c2 != NULL);
-    slab_cache_stats_t st;
+    cache_stats_t st;
     slab_cache_stats(c2, &st);
     TEST_ASSERT(st.total_allocs == 0);
     return true;
@@ -566,8 +567,8 @@ static bool t_recreate(void) {
 #pragma region Runner
 
 void test_slab(void) {
-    g_tests_total  = 0;
-    g_tests_passed = 0;
+    ntests  = 0;
+    npass = 0;
 
     LOGF("--- BEGIN SLAB ALLOCATOR TEST ---\n");
 
@@ -633,18 +634,18 @@ void test_slab(void) {
     run_test("realloc_pattern",         t_recreate);
 
     LOGF("--- END SLAB ALLOCATOR TEST ---\n");
-    LOGF("Slab Test Results: %d/%d\n\n", g_tests_passed, g_tests_total);
+    LOGF("Slab Test Results: %d/%d\n\n", npass, ntests);
 
     #ifdef TEST_BUILD
     #include <kernel/drivers/console.h>
     #include <klibc/stdio.h>
-    if (g_tests_passed != g_tests_total) {
+    if (npass != ntests) {
         console_set_color(CONSOLE_COLOR_RED, CONSOLE_COLOR_BLACK);
-        kprintf("[-] Some Slab tests failed (%d/%d passed).\n", g_tests_passed, g_tests_total);
+        kprintf("[-] Some Slab tests failed (%d/%d passed).\n", npass, ntests);
         console_set_color(CONSOLE_COLOR_WHITE, CONSOLE_COLOR_BLACK);
     } else {
         console_set_color(CONSOLE_COLOR_GREEN, CONSOLE_COLOR_BLACK);
-        kprintf("[+] All Slab tests passed! (%d/%d)\n", g_tests_passed, g_tests_total);
+        kprintf("[+] All Slab tests passed! (%d/%d)\n", npass, ntests);
         console_set_color(CONSOLE_COLOR_WHITE, CONSOLE_COLOR_BLACK);
     }
     #endif
