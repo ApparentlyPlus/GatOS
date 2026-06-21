@@ -1,0 +1,73 @@
+/*
+ * caps.h - Capability macros shared between appa and GatOS
+ *
+ * appa infers what a Gata program needs and passes it down as -D macros (CapabilityDefines in
+ * Program.cs). GatOS #ifdefs out the subsystems the program doesn't use, to shrink the image.
+ *
+ *   GATA_CAP_MEM         - the heap (slab/vmm/heap) is needed.
+ *   GATA_CAP_THREADS     - any process/thread is declared (kernel or user
+ *                           context, doesn't matter - both need the full
+ *                           scheduler/process/tty/dashboard/syscall stack).
+ *   GATA_CAP_INPUT       - the program reads input (keyboard).
+ *   GATA_CAP_FRAMEBUFFER - output renders to the framebuffer console.
+ *   GATA_OUTPUT_SERIAL   - output goes to the COM1 serial port instead.
+ *   GATA_KBD_DEFAULT     - PS/2 only.
+ *   GATA_KBD_EXTERNAL    - + USB HID (xHCI/PCI), no hotplug watch thread.
+ *   GATA_KBD_HOTPLUG     - + USB hotplug watch (runs as a kernel thread).
+ *
+ * This only ever ADDS defines to satisfy an implication, never removes one a caller passed.
+ * Include it before relying on any of the macros above.
+ */
+
+#pragma once
+
+// Threads pull in the whole multitasking stack (scheduler/process/tty/dashboard/syscall) and all of
+// it allocates, so THREADS implies MEM.
+#if defined(GATA_CAP_THREADS) && !defined(GATA_CAP_MEM)
+#define GATA_CAP_MEM
+#endif
+
+// The hotplug watch is its own kernel thread (xhci_hotplug_init) and needs xHCI over PCI plus PS/2
+// as the fallback, so HOTPLUG implies EXTERNAL + DEFAULT + THREADS.
+#if defined(GATA_KBD_HOTPLUG)
+#  if !defined(GATA_KBD_EXTERNAL)
+#  define GATA_KBD_EXTERNAL
+#  endif
+#  if !defined(GATA_CAP_THREADS)
+#  define GATA_CAP_THREADS
+#  endif
+#endif
+
+#if (defined(GATA_KBD_EXTERNAL) || defined(GATA_KBD_HOTPLUG)) && !defined(GATA_KBD_DEFAULT)
+#define GATA_KBD_DEFAULT
+#endif
+
+// xHCI enumeration allocates from the kernel heap even for a single one-time scan, so either USB
+// keyboard level needs MEM, THREADS or not.
+#if (defined(GATA_KBD_EXTERNAL) || defined(GATA_KBD_HOTPLUG)) && !defined(GATA_CAP_MEM)
+#define GATA_CAP_MEM
+#endif
+
+// External or hotplug USB keyboard support requires input.
+#if (defined(GATA_KBD_EXTERNAL) || defined(GATA_KBD_HOTPLUG)) && !defined(GATA_CAP_INPUT)
+#define GATA_CAP_INPUT
+#endif
+
+// ACPI/APIC/the timer tick are needed whenever the scheduler needs a timer
+// IRQ (THREADS) or the keyboard needs IOAPIC IRQ routing (INPUT). All three
+// map ACPI tables / MMIO / per-CPU structures through vmm_alloc, so this
+// implies a heap too - a build with neither threads nor input never brings
+// up APIC at all (exceptions are handled straight off the IDT, no APIC
+// needed), so it's the one case that can still go fully memory-free.
+#if defined(GATA_CAP_THREADS) || defined(GATA_CAP_INPUT)
+#define GATA_NEEDS_INTERRUPT_SUBSYS
+#  if !defined(GATA_CAP_MEM)
+#  define GATA_CAP_MEM
+#  endif
+#endif
+
+// Exactly one output mode should be set. Default to framebuffer if a build (say a hand-written
+// run.py profile) forgot to, so existing behavior holds.
+#if !defined(GATA_OUTPUT_SERIAL) && !defined(GATA_CAP_FRAMEBUFFER)
+#define GATA_CAP_FRAMEBUFFER
+#endif
