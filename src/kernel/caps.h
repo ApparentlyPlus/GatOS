@@ -8,7 +8,11 @@
  *   GATA_CAP_THREADS     - any process/thread is declared (kernel or user
  *                           context, doesn't matter - both need the full
  *                           scheduler/process/tty/dashboard/syscall stack).
- *   GATA_CAP_INPUT       - the program reads input (keyboard).
+ *                           Implies GATA_CAP_INPUT (the dashboard it pulls in
+ *                           needs a working ALT+TAB/CTRL+SHIFT+ESC keyboard
+ *                           IRQ regardless of whether the program reads input).
+ *   GATA_CAP_INPUT       - the program reads input (keyboard), or THREADS
+ *                           is on (see above).
  *   GATA_CAP_FRAMEBUFFER - output renders to the framebuffer console.
  *   GATA_OUTPUT_SERIAL   - output goes to the COM1 serial port instead.
  *   GATA_KBD_DEFAULT     - PS/2 only.
@@ -25,6 +29,13 @@
 // it allocates, so THREADS implies MEM.
 #if defined(GATA_CAP_THREADS) && !defined(GATA_CAP_MEM)
 #define GATA_CAP_MEM
+#endif
+
+// The dashboard's ALT+TAB/CTRL+SHIFT+ESC cycling (built with THREADS) only gets keypresses from
+// keyboard.c's IRQ handler, which isn't in the build without INPUT. A threaded program that never
+// reads input would get a dashboard nothing can bring up, so THREADS implies INPUT too.
+#if defined(GATA_CAP_THREADS) && !defined(GATA_CAP_INPUT)
+#define GATA_CAP_INPUT
 #endif
 
 // The hotplug watch is its own kernel thread (xhci_hotplug_init) and needs xHCI over PCI plus PS/2
