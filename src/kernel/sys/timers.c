@@ -260,7 +260,10 @@ void sleep_ms(uint64_t ms) {
         uint64_t target = tsc_read() + (ms * tsc_tpm);
         while (tsc_read() < target) __asm__ volatile("pause");
     } else if (hpet_is_available()) {
-        uint64_t target = hpet_read_counter() + (ms * 1000000000000ULL / hpet_period);
+        // Split division: ms * 1e12 overflows u64 for sleeps over ~18s
+        uint64_t q = 1000000000000ULL / hpet_period;
+        uint64_t r = 1000000000000ULL % hpet_period;
+        uint64_t target = hpet_read_counter() + ms * q + (ms * r) / hpet_period;
         while (hpet_read_counter() < target) __asm__ volatile("pause");
     } else {
         for (uint64_t i = 0; i < ms; i++) {
@@ -298,10 +301,15 @@ uint64_t get_uptime_ms(void) {
 
 /*
  * get_uptime_ns - Returns the number of nanoseconds since the kernel booted
+ * Split division keeps everything in 64 bits: delta * 1e6 alone overflows
+ * u64 after ~1.7h at 3 GHz (and no libgcc means no 128-bit divide)
  */
 uint64_t get_uptime_ns(void) {
     if (tsc_tpm == 0) return 0;
-    return ((tsc_read() - boot_tsc) * 1000000) / tsc_tpm;
+    uint64_t delta = tsc_read() - boot_tsc;
+    uint64_t whole = delta / tsc_tpm;
+    uint64_t rem   = delta % tsc_tpm;
+    return whole * 1000000 + (rem * 1000000) / tsc_tpm;
 }
 
 void timer_arm_next(bool going_idle) {
