@@ -24,6 +24,10 @@
  *
  * This only ever ADDS defines to satisfy an implication, never removes one a caller passed.
  * Include it before relying on any of the macros above.
+ *
+ * The implication rules live in three places that must stay in sync (the template-matrix CI
+ * checks it): this header, appa's ResolveCaps (src/CLI/Program.cs in the Appa repo) and
+ * run.py's capability parser.
  */
 
 #pragma once
