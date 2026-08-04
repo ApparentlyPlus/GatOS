@@ -4,23 +4,21 @@
  * appa infers what a Gata program needs and passes it down as -D macros (CapabilityDefines in
  * Program.cs). GatOS #ifdefs out the subsystems the program doesn't use, to shrink the image.
  *
- *   GATA_CAP_MEM         - the heap (slab/vmm/heap) is needed.
- *   GATA_CAP_THREADS     - any process/thread is declared (kernel or user
- *                           context, doesn't matter - both need the full
- *                           scheduler/process/tty/dashboard/syscall stack).
- *                           Implies GATA_CAP_INPUT (the dashboard it pulls in
- *                           needs a working ALT+TAB/CTRL+SHIFT+ESC keyboard
- *                           IRQ regardless of whether the program reads input).
- *   GATA_CAP_INPUT       - the program reads input (keyboard), or THREADS
- *                           is on (see above).
- *   GATA_CAP_TIME        - the program reads the clock (Time.Nanos/Millis via
- *                           _env_time_ns). Implies the interrupt subsystem,
- *                           whose timer tick is what the uptime counter is.
- *   GATA_CAP_FRAMEBUFFER - output renders to the framebuffer console.
- *   GATA_OUTPUT_SERIAL   - output goes to the COM1 serial port instead.
- *   GATA_KBD_DEFAULT     - PS/2 only.
- *   GATA_KBD_EXTERNAL    - + USB HID (xHCI/PCI), no hotplug watch thread.
- *   GATA_KBD_HOTPLUG     - + USB hotplug watch (runs as a kernel thread).
+ *   GATA_CAP_MEM         - the heap (slab/vmm/heap)
+ *   GATA_CAP_THREADS     - any process/thread, kernel or user realm (the full scheduler/process/
+ *                          tty/dashboard/syscall stack). Implies INPUT, the dashboard needs the
+ *                          keyboard IRQ whether or not the program reads input
+ *   GATA_CAP_INPUT       - the program reads input, or THREADS is on
+ *   GATA_CAP_TIME        - the program reads the clock (_env_time_ns). Implies the interrupt
+ *                          subsystem, whose timer tick is the uptime counter
+ *   GATA_CAP_FRAMEBUFFER - output renders to the framebuffer: console driver, font, dashboard
+ *   GATA_OUTPUT_SERIAL   - output goes to COM1 instead: kernel output, program output (env bridge,
+ *                          SYS_WRITE), screen control as ANSI (SYS_TTY_CTRL), input echo and the
+ *                          panic report. A TTY still exists under THREADS for its line discipline
+ *                          and input buffer, but tty->console is NULL
+ *   GATA_KBD_DEFAULT     - PS/2 only
+ *   GATA_KBD_EXTERNAL    - + USB HID (xHCI/PCI), no hotplug watch thread
+ *   GATA_KBD_HOTPLUG     - + USB hotplug watch (a kernel thread)
  *
  * This only ever ADDS defines to satisfy an implication, never removes one a caller passed.
  * Include it before relying on any of the macros above.
