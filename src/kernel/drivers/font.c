@@ -8,9 +8,297 @@
 
 static psf1_font_t cur_font;
 
+#define QUAD_ORDER 0x00E62B79D184ULL
+
+// Corner radius, in pixels, of the rounded box drawing characters
+#define ARC_R 2
+
+static uint8_t ext_glyphs[FONT_EXT_GLYPHS * FONT_MAX_CHARSIZE];
+static int ext_h = 16;
+
+/*
+ * grid - Fill a gw x gh sub-cell grid; bit (gy*gw + gx) selects a sub-cell
+ */
+static void grid(uint8_t* g, int h, int gw, int gh, uint32_t mask) {
+    for (int gy = 0; gy < gh; gy++) {
+        int y0 = gy * h / gh, y1 = (gy + 1) * h / gh;
+        for (int gx = 0; gx < gw; gx++) {
+            if (!((mask >> (gy * gw + gx)) & 1u)) continue;
+            int x0 = gx * 8 / gw, x1 = (gx + 1) * 8 / gw;
+            uint8_t bits = 0;
+            for (int x = x0; x < x1; x++) bits |= (uint8_t)(0x80u >> x);
+            for (int y = y0; y < y1; y++) g[y] |= bits;
+        }
+    }
+}
+
+/*
+ * synth_block - Block Elements U+2580..259F
+ */
+static void synth_block(uint8_t* g, int h, uint32_t cp) {
+    if (cp == 0x2580u) { grid(g, h, 1, 2, 0x1u); return; }
+    if (cp <= 0x2588u) {
+        uint32_t n = cp - 0x2580u;
+        grid(g, h, 1, 8, ((1u << n) - 1u) << (8u - n));
+        return;
+    }
+    if (cp <= 0x258Fu) {
+        uint32_t n = 0x2590u - cp;
+        grid(g, h, 8, 1, (1u << n) - 1u);
+        return;
+    }
+    if (cp == 0x2590u) { grid(g, h, 2, 1, 0x2u); return; }
+    if (cp <= 0x2593u) {
+        for (int y = 0; y < h; y++) {
+            uint8_t b = 0;
+            for (int x = 0; x < 8; x++) {
+                int on = (cp == 0x2591u) ? (((x + 2 * (y & 1)) & 3) == 0)
+                       : (cp == 0x2592u) ? (((x ^ y) & 1) == 0)
+                                         : (((x + 2 * (y & 1)) & 3) != 0);
+                if (on) b |= (uint8_t)(0x80u >> x);
+            }
+            g[y] = b;
+        }
+        return;
+    }
+    if (cp == 0x2594u) { grid(g, h, 1, 8, 0x01u); return; }
+    if (cp == 0x2595u) { grid(g, h, 8, 1, 0x80u); return; }
+    grid(g, h, 2, 2, (uint32_t)((QUAD_ORDER >> (4u * (cp - 0x2596u))) & 0xFu));
+}
+
+/*
+ * synth_sextant - Sextants U+1FB00..1FB3B.
+ */
+static void synth_sextant(uint8_t* g, int h, uint32_t cp) {
+    uint32_t p = (cp - FONT_SEX_FIRST) + 1u;
+    if (p >= 21u) p++;
+    if (p >= 42u) p++;
+    grid(g, h, 2, 3, p);
+}
+
+/* arm weights: 0 none, 1 light, 2 heavy, 3 double */
+enum { BX_UP = 0, BX_DN, BX_LF, BX_RT };
+
+/*
+ * box_arms - Decompose a Box Drawing codepoint into per-side arm weights.
+ */
+static void box_arms(uint32_t cp, uint8_t* a, uint8_t* dash, uint8_t* arc, uint8_t* diag) {
+    static const uint8_t P[3] = { 1, 3, 3 };
+    static const uint8_t O[3] = { 3, 1, 3 };
+    uint32_t i, g, v, m;
+
+    a[0] = a[1] = a[2] = a[3] = 0;
+    *dash = *arc = *diag = 0;
+
+    if (cp <= 0x2503u) {
+        i = cp - 0x2500u;
+        if (i >= 2u) a[BX_UP] = a[BX_DN] = (uint8_t)(1u + (i & 1u));
+        else a[BX_LF] = a[BX_RT] = (uint8_t)(1u + (i & 1u));
+    } else if (cp <= 0x250Bu) {
+        i = cp - 0x2504u;
+        *dash = (uint8_t)(3u + ((i >> 2) & 1u));
+        if ((i >> 1) & 1u) a[BX_UP] = a[BX_DN] = (uint8_t)(1u + (i & 1u));
+        else a[BX_LF] = a[BX_RT] = (uint8_t)(1u + (i & 1u));
+    } else if (cp <= 0x251Bu) {
+        i = cp - 0x250Cu; g = i >> 2; v = i & 3u;
+        a[(g & 2u) ? BX_UP : BX_DN] = (uint8_t)(1u + ((v >> 1) & 1u));
+        a[(g & 1u) ? BX_LF : BX_RT] = (uint8_t)(1u + (v & 1u));
+    } else if (cp <= 0x253Bu) {
+        i = cp - 0x251Cu; g = i >> 3; v = i & 7u;
+        if (g < 2u) {
+            m = (v == 0u) ? 0u : (v == 1u) ? 4u : (v <= 4u) ? v - 1u : v;
+            a[BX_UP] = (uint8_t)((m & 1u) ? 2 : 1);
+            a[BX_DN] = (uint8_t)((m & 2u) ? 2 : 1);
+            a[g ? BX_LF : BX_RT]  = (uint8_t)((m & 4u) ? 2 : 1);
+        } else {
+            m = ((v & 3u) << 1) | (v >> 2);
+            a[(g == 3u) ? BX_UP : BX_DN] = (uint8_t)((m & 1u) ? 2 : 1);
+            a[BX_LF] = (uint8_t)((m & 2u) ? 2 : 1);
+            a[BX_RT] = (uint8_t)((m & 4u) ? 2 : 1);
+        }
+    } else if (cp <= 0x254Bu) {
+        v = cp - 0x253Cu;
+        if (v <= 3u) m = v;
+        else if (v <= 6u) m = (v - 3u) << 2;
+        else if (v <= 10u) { uint32_t j = v - 7u; m = ((j & 1u) ? 2u : 1u) | ((j & 2u) ? 8u : 4u); }
+        else if (v <= 14u) m = 15u - (1u << (14u - v));
+        else m = 15u;
+        a[BX_LF] = (uint8_t)((m & 1u) ? 2 : 1);
+        a[BX_RT] = (uint8_t)((m & 2u) ? 2 : 1);
+        a[BX_UP] = (uint8_t)((m & 4u) ? 2 : 1);
+        a[BX_DN] = (uint8_t)((m & 8u) ? 2 : 1);
+    } else if (cp <= 0x254Fu) {
+        i = cp - 0x254Cu; *dash = 2;
+        if ((i >> 1) & 1u) a[BX_UP] = a[BX_DN] = (uint8_t)(1u + (i & 1u));
+        else a[BX_LF] = a[BX_RT] = (uint8_t)(1u + (i & 1u));
+    } else if (cp <= 0x256Cu) {
+        i = cp - 0x2550u;
+        if (i == 0u) { a[BX_LF] = a[BX_RT] = 3; }
+        else if (i == 1u) { a[BX_UP] = a[BX_DN] = 3; }
+        else if (i <= 0x0Du) {
+            uint32_t j = i - 2u; g = j / 3u; v = j % 3u;
+            a[(g & 2u) ? BX_UP : BX_DN] = P[v];
+            a[(g & 1u) ? BX_LF : BX_RT] = O[v];
+        } else if (i <= 0x19u) {
+            uint32_t j = i - 0x0Eu; uint8_t wp, wo;
+            g = j / 3u; v = j % 3u;
+            wp = (g < 2u) ? P[v] : O[v];
+            wo = (g < 2u) ? O[v] : P[v];
+            if (g < 2u) { a[BX_UP] = a[BX_DN] = wp; a[g ? BX_LF : BX_RT] = wo; }
+            else { a[BX_LF] = a[BX_RT] = wp; a[(g == 3u) ? BX_UP : BX_DN] = wo; }
+        } else {
+            v = i - 0x1Au;
+            a[BX_UP] = a[BX_DN] = P[v];
+            a[BX_LF] = a[BX_RT] = O[v];
+        }
+    } else if (cp <= 0x2570u) {
+        i = cp - 0x256Du;
+        a[(i < 2u) ? BX_DN : BX_UP] = 1;
+        a[(i == 0u || i == 3u) ? BX_RT : BX_LF] = 1;
+        *arc = 1;
+    } else if (cp <= 0x2573u) {
+        *diag = (uint8_t)(cp - 0x2571u + 1u);
+    } else if (cp <= 0x257Bu) {
+        static const uint8_t dir[4] = { BX_LF, BX_UP, BX_RT, BX_DN };
+        i = cp - 0x2574u;
+        a[dir[i & 3u]] = (uint8_t)(1u + (i >> 2));
+    } else {
+        i = cp - 0x257Cu;
+        if (i == 0u) { a[BX_LF] = 1; a[BX_RT] = 2; }
+        else if (i == 1u) { a[BX_UP] = 1; a[BX_DN] = 2; }
+        else if (i == 2u) { a[BX_LF] = 2; a[BX_RT] = 1; }
+        else { a[BX_UP] = 2; a[BX_DN] = 1; }
+    }
+}
+
+/*
+ * synth_box - Rasterize one Box Drawing glyph from its arm weights
+ */
+static void synth_box(uint8_t* g, int h, uint32_t cp) {
+    uint8_t a[4], dash, arc, diag;
+    int cx = 3, cy = (h - 1) / 2;
+    int i, x, y;
+
+    box_arms(cp, a, &dash, &arc, &diag);
+
+    if (diag) {
+        for (y = 0; y < h; y++) {
+            if (diag & 2u) { x = y * 7 / (h - 1);           g[y] |= (uint8_t)(0x80u >> x); }
+            if (diag & 1u) { x = (h - 1 - y) * 7 / (h - 1); g[y] |= (uint8_t)(0x80u >> x); }
+        }
+        return;
+    }
+
+    if (arc) {
+        int vd = a[BX_DN] ? 1 : -1;
+        int hd = a[BX_RT] ? 1 : -1;
+        int qx = cx + (hd > 0 ? 1 : 0);
+        int ox = qx + hd * ARC_R;
+        int oy = cy + vd * ARC_R;
+        int r4 = (2 * ARC_R - 1) * (2 * ARC_R - 1);
+
+        for (y = (vd > 0) ? oy : 0; y <= ((vd > 0) ? h - 1 : oy); y++) {
+            if (y < 0 || y >= h) continue;
+            g[y] |= (uint8_t)((0x80u >> cx) | (0x80u >> (cx + 1)));
+        }
+        for (x = (hd > 0) ? ox : 0; x <= ((hd > 0) ? 7 : ox); x++) {
+            if (x < 0 || x > 7) continue;
+            g[cy] |= (uint8_t)(0x80u >> x);
+        }
+        for (y = (vd > 0) ? cy : oy; y <= ((vd > 0) ? oy : cy); y++) {
+            if (y < 0 || y >= h) continue;
+            for (x = (hd > 0) ? qx : ox; x <= ((hd > 0) ? ox : qx); x++) {
+                int dx = x - ox, dy = y - oy;
+                if (x < 0 || x > 7) continue;
+                if (4 * (dx * dx + dy * dy) >= r4) g[y] |= (uint8_t)(0x80u >> x);
+            }
+        }
+        return;
+    }
+
+    for (i = 0; i < 2; i++) {
+        uint8_t w = a[i ? BX_RT : BX_LF];
+        int x0 = i ? cx : 0, x1 = i ? 7 : cx + 1;
+        int r0, r1, r;
+        if (!w) continue;
+        r0 = (w == 3) ? cy - 1 : cy;
+        r1 = (w == 2) ? cy + 1 : (w == 3) ? cy + 1 : cy;
+        for (r = r0; r <= r1; r++) {
+            if (w == 3 && r == cy) continue;
+            if (r < 0 || r >= h) continue;
+            for (x = x0; x <= x1; x++) {
+                if (dash && ((x * 2 * dash / 8) & 1)) continue;
+                g[r] |= (uint8_t)(0x80u >> x);
+            }
+        }
+    }
+
+    for (i = 0; i < 2; i++) {
+        uint8_t w = a[i ? BX_DN : BX_UP];
+        int y0 = i ? cy : 0, y1 = i ? h - 1 : cy + 1;
+        int c0, c1, c;
+        if (!w) continue;
+        c0 = (w == 1) ? cx : cx - 1;
+        c1 = cx + 1;
+        for (c = c0; c <= c1; c++) {
+            if (w == 3 && c == cx) continue;
+            if (c < 0 || c > 7) continue;
+            for (y = y0; y <= y1; y++) {
+                if (y < 0 || y >= h) continue;
+                if (dash && ((y * 2 * dash / h) & 1)) continue;
+                g[y] |= (uint8_t)(0x80u >> c);
+            }
+        }
+    }
+}
+
+/*
+ * build_glyphs - Build every synthesized glyph. Runs once, at font_init.
+ */
+static void build_glyphs(int charsize) {
+    uint32_t i;
+    ext_h = (charsize > 0 && charsize <= FONT_MAX_CHARSIZE) ? charsize : 16;
+
+    for (i = 0; i < sizeof(ext_glyphs); i++) ext_glyphs[i] = 0;
+
+    for (i = 0; i < FONT_BLK_N; i++)
+        synth_block(&ext_glyphs[(FONT_BLK_SLOT - FONT_BASE_GLYPHS + i) * FONT_MAX_CHARSIZE], ext_h, FONT_BLK_FIRST + i);
+    for (i = 0; i < FONT_SEX_N; i++)
+        synth_sextant(&ext_glyphs[(FONT_SEX_SLOT - FONT_BASE_GLYPHS + i) * FONT_MAX_CHARSIZE], ext_h, FONT_SEX_FIRST + i);
+    for (i = 0; i < FONT_BOX_N; i++)
+        synth_box(&ext_glyphs[(FONT_BOX_SLOT - FONT_BASE_GLYPHS + i) * FONT_MAX_CHARSIZE], ext_h, FONT_BOX_FIRST + i);
+}
+
+/*
+ * unicode_to_glyph - Codepoint to glyph slot, CP437 first then synthesized
+ */
+uint16_t unicode_to_glyph(uint32_t cp) {
+    uint8_t base = unicode_to_cp437(cp);
+    if (base != 0 || cp == 0) return base;
+    if (cp >= FONT_BOX_FIRST && cp <= FONT_BOX_LAST) return (uint16_t)(FONT_BOX_SLOT + (cp - FONT_BOX_FIRST));
+    if (cp >= FONT_BLK_FIRST && cp <= FONT_BLK_LAST) return (uint16_t)(FONT_BLK_SLOT + (cp - FONT_BLK_FIRST));
+    if (cp >= FONT_SEX_FIRST && cp <= FONT_SEX_LAST) return (uint16_t)(FONT_SEX_SLOT + (cp - FONT_SEX_FIRST));
+    return 0;
+}
+
+/*
+ * font_glyph - Bitmap for a glyph slot
+ */
+const uint8_t* font_glyph(uint16_t slot) {
+    psf1_font_t* f = font_get_current();
+    if (!f) return ext_glyphs;                    /* never NULL */
+    if (slot < FONT_BASE_GLYPHS)
+        return f->glyph_buffer + (uint32_t)slot * f->header->charsize;
+    if (slot < FONT_TOTAL_GLYPHS)
+        return &ext_glyphs[(uint32_t)(slot - FONT_BASE_GLYPHS) * FONT_MAX_CHARSIZE];
+    return f->glyph_buffer;
+}
+
+
 void font_init(void) {
-    cur_font.header = (psf1_header_t*)(uintptr_t)vga_font;
-    cur_font.glyph_buffer = (void*)(uintptr_t)(vga_font + sizeof(psf1_header_t));
+    cur_font.header = (const psf1_header_t*)vga_font;
+    cur_font.glyph_buffer = vga_font + sizeof(psf1_header_t);
+    build_glyphs(cur_font.header->charsize);
 }
 
 psf1_font_t* font_get_current(void) {
