@@ -95,7 +95,7 @@ static inline void invlpg(void* addr) {
 uint64_t get_physmap_start(void);
 uint64_t get_physmap_end(void);
 
-uint64_t reserve_required_tablespace(multiboot_parser_t* multiboot);
+uint64_t reserve_tables(multiboot_parser_t* multiboot);
 
 uint64_t* getPML4();
 

@@ -42,9 +42,9 @@ static int memory_ranges_overlap(uintptr_t start1, uintptr_t end1, uintptr_t sta
 }
 
 /*
- * add_available_memory_range - Adds memory region to available list
+ * add_avail_range - Adds memory region to available list
  */
-static void add_available_memory_range(multiboot_parser_t* parser, uintptr_t start, uintptr_t end, memory_range_t** prev) {
+static void add_avail_range(multiboot_parser_t* parser, uintptr_t start, uintptr_t end, memory_range_t** prev) {
     if (parser->available_memory_count >= MAX_MEMORY_RANGES) {
         return;
     }
@@ -64,7 +64,7 @@ static void add_available_memory_range(multiboot_parser_t* parser, uintptr_t sta
     parser->available_memory_count++;
 }
 
-static void build_available_memory_list(multiboot_parser_t* parser) {
+static void build_avail_list(multiboot_parser_t* parser) {
     parser->available_memory_head = NULL;
     parser->available_memory_count = 0;
 
@@ -81,30 +81,27 @@ static void build_available_memory_list(multiboot_parser_t* parser) {
         uintptr_t start, end;
         uint32_t type;
 
-        if (multiboot_get_memory_region(parser, i, &start, &end, &type) == 0) {
+        if (multiboot_mem_region(parser, i, &start, &end, &type) == 0) {
             if (type == MULTIBOOT_MEMORY_AVAILABLE) {
                 if (memory_ranges_overlap(start, end, kernel_start, kernel_end)) {
                     if (start < kernel_start) {
                         uintptr_t before_end = (kernel_start < end) ? kernel_start : end;
-                        add_available_memory_range(parser, start, before_end, &prev);
+                        add_avail_range(parser, start, before_end, &prev);
                     }
 
                     if (kernel_end < end) {
                         uintptr_t after_start = (kernel_end > start) ? kernel_end : start;
-                        add_available_memory_range(parser, after_start, end, &prev);
+                        add_avail_range(parser, after_start, end, &prev);
                     }
                 } else {
-                    add_available_memory_range(parser, start, end, &prev);
+                    add_avail_range(parser, start, end, &prev);
                 }
             }
         }
     }
 }
 
-/*
- * calculate_required_size - Computes needed buffer size for multiboot data
- */
-static size_t calculate_required_size(void* mb_info) {
+static size_t needed_size(void* mb_info) {
     multiboot_info_t* info = (multiboot_info_t*)mb_info;
     size_t total_size = info->total_size;
 
@@ -202,7 +199,7 @@ void multiboot_init(multiboot_parser_t* parser, void* mb_info, uint8_t* buffer, 
     parser->data_buffer = buffer;
     parser->buffer_size = buffer_size;
 
-    size_t required_size = calculate_required_size(mb_info);
+    size_t required_size = needed_size(mb_info);
 
     if (required_size > buffer_size) {
         LOGF("[MB2] Error: Buffer too small (need %d, have %d)\n",
@@ -211,7 +208,7 @@ void multiboot_init(multiboot_parser_t* parser, void* mb_info, uint8_t* buffer, 
     }
 
     copy_multiboot_data(parser, mb_info);
-    build_available_memory_list(parser);
+    build_avail_list(parser);
 
     parser->initialized = 1;
 
@@ -221,20 +218,20 @@ void multiboot_init(multiboot_parser_t* parser, void* mb_info, uint8_t* buffer, 
     #endif
 }
 
-const char* multiboot_get_bootloader_name(multiboot_parser_t* parser) {
+const char* multiboot_bootloader(multiboot_parser_t* parser) {
     return parser->bootloader_name;
 }
 
-const char* multiboot_get_command_line(multiboot_parser_t* parser) {
+const char* multiboot_cmdline(multiboot_parser_t* parser) {
     return parser->command_line;
 }
 
-uint64_t multiboot_get_total_RAM(multiboot_parser_t* parser, int measurementUnit) {
-    //return (multiboot_get_highest_physical_address(parser) - (uint64_t)(uintptr_t)&KPHYS_START)/measurementUnit;
-    return multiboot_get_highest_physical_address(parser)/measurementUnit;
+uint64_t multiboot_total_ram(multiboot_parser_t* parser, int measurementUnit) {
+    //return (multiboot_highest_addr(parser) - (uint64_t)(uintptr_t)&KPHYS_START)/measurementUnit;
+    return multiboot_highest_addr(parser)/measurementUnit;
 }
 
-uint64_t multiboot_get_highest_physical_address(multiboot_parser_t* parser) {
+uint64_t multiboot_highest_addr(multiboot_parser_t* parser) {
     if (!parser->memory_map || parser->memory_map_length == 0) {
         return 0;
     }
@@ -245,7 +242,7 @@ uint64_t multiboot_get_highest_physical_address(multiboot_parser_t* parser) {
         uintptr_t start, end;
         uint32_t type;
 
-        if (multiboot_get_memory_region(parser, i, &start, &end, &type) == 0) {
+        if (multiboot_mem_region(parser, i, &start, &end, &type) == 0) {
             if (end > highest_addr && type == MULTIBOOT_MEMORY_AVAILABLE) {
                 highest_addr = end;
             }
@@ -258,18 +255,18 @@ uint64_t multiboot_get_highest_physical_address(multiboot_parser_t* parser) {
 /*
  * multiboot_avail_mem - Returns linked list of available memory regions
  */
-memory_range_t* multiboot_get_available_memory(multiboot_parser_t* parser) {
+memory_range_t* multiboot_avail_mem(multiboot_parser_t* parser) {
     return parser->available_memory_head;
 }
 
 /*
  * multiboot_avail_count - Returns available region count
  */
-size_t multiboot_get_available_memory_count(multiboot_parser_t* parser) {
+size_t multiboot_avail_count(multiboot_parser_t* parser) {
     return parser->available_memory_count;
 }
 
-int multiboot_get_memory_region(multiboot_parser_t* parser, size_t index, 
+int multiboot_mem_region(multiboot_parser_t* parser, size_t index, 
                                uintptr_t* start, uintptr_t* end, uint32_t* type) {
     if (!parser->memory_map || index >= parser->memory_map_length) {
         return 1; // Error
@@ -288,7 +285,7 @@ int multiboot_get_memory_region(multiboot_parser_t* parser, size_t index,
 /*
  * multiboot_module_count - Returns number of loaded modules
  */
-int multiboot_get_module_count(multiboot_parser_t* parser) {
+int multiboot_module_count(multiboot_parser_t* parser) {
     if (!parser->initialized) return 0;
 
     int count = 0;
@@ -303,7 +300,7 @@ int multiboot_get_module_count(multiboot_parser_t* parser) {
     return count;
 }
 
-multiboot_module_t* multiboot_get_module(multiboot_parser_t* parser, int index) {
+multiboot_module_t* multiboot_module(multiboot_parser_t* parser, int index) {
     if (!parser->initialized) return NULL;
 
     int count = 0;
@@ -323,20 +320,20 @@ multiboot_module_t* multiboot_get_module(multiboot_parser_t* parser, int index) 
 }
 
 /*
- * multiboot_get_framebuffer - Returns framebuffer information if available
+ * multiboot_framebuffer - Returns framebuffer information if available
  */
-multiboot_framebuffer_t* multiboot_get_framebuffer(multiboot_parser_t* parser) {
+multiboot_framebuffer_t* multiboot_framebuffer(multiboot_parser_t* parser) {
     return (multiboot_framebuffer_t*)find_tag(parser, MULTIBOOT_TAG_TYPE_FRAMEBUFFER);
 }
 
 /*
  * multiboot_elf_sections - Returns ELF section headers if available
  */
-multiboot_elf_sections_t* multiboot_get_elf_sections(multiboot_parser_t* parser) {
+multiboot_elf_sections_t* multiboot_elf_sections(multiboot_parser_t* parser) {
     return (multiboot_elf_sections_t*)find_tag(parser, MULTIBOOT_TAG_TYPE_ELF_SECTIONS);
 }
 
-multiboot_acpi_t* multiboot_get_acpi_rsdp(multiboot_parser_t* parser) {
+multiboot_acpi_t* multiboot_acpi_rsdp(multiboot_parser_t* parser) {
     multiboot_tag_t* tag = find_tag(parser, MULTIBOOT_TAG_TYPE_ACPI_NEW);
     if (!tag) {
         tag = find_tag(parser, MULTIBOOT_TAG_TYPE_ACPI_OLD);
@@ -352,7 +349,7 @@ void mb_kernel_range(uintptr_t* start, uintptr_t* end) {
 /*
  * multiboot_page_used - Checks if physical page is reserved
  */
-int multiboot_is_page_used(multiboot_parser_t* parser, uintptr_t start, size_t page_size) {
+int multiboot_page_used(multiboot_parser_t* parser, uintptr_t start, size_t page_size) {
     if (!parser->initialized) return 0;
 
     uintptr_t page_end = start + page_size;

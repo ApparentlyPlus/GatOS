@@ -122,10 +122,10 @@ void cleanup_kpt(uintptr_t start, uintptr_t end) {
 }
 
 /*
- * reserve_required_tablespace - Sizes RAM from the multiboot2 struct, returns the bytes of page tables needed to map all of it
+ * reserve_tables - Sizes RAM from the multiboot2 struct, returns the bytes of page tables needed to map all of it
  */
-uint64_t reserve_required_tablespace(multiboot_parser_t* multiboot) {
-    uint64_t total_RAM = align_up(multiboot_get_total_RAM(multiboot, MEASUREMENT_UNIT_BYTES), PAGE_SIZE);
+uint64_t reserve_tables(multiboot_parser_t* multiboot) {
+    uint64_t total_RAM = align_up(multiboot_total_ram(multiboot, MEASUREMENT_UNIT_BYTES), PAGE_SIZE);
 
     // Table space sized for RAM only
     uint64_t total_pages = total_RAM / PAGE_SIZE;
@@ -154,7 +154,7 @@ uint64_t reserve_required_tablespace(multiboot_parser_t* multiboot) {
 	for (size_t i = 0; i < (*multiboot).memory_map_length; i++) {
 		uintptr_t region_start, region_end;
 		uint32_t region_type;
-		if (multiboot_get_memory_region(multiboot, i, &region_start, &region_end, &region_type) != 0)
+		if (multiboot_mem_region(multiboot, i, &region_start, &region_end, &region_type) != 0)
 			continue;
 
         // If the tablespace end falls within this region, it must be available RAM
@@ -165,7 +165,7 @@ uint64_t reserve_required_tablespace(multiboot_parser_t* multiboot) {
 
     // Store fb info for build_physmap, don't inflate table_bytes
     uint64_t fb_phys = 0, fb_size = 0;
-    multiboot_framebuffer_t* fb = multiboot_get_framebuffer(multiboot);
+    multiboot_framebuffer_t* fb = multiboot_framebuffer(multiboot);
     if (fb) { fb_phys = fb->addr; fb_size = (uint64_t)fb->height * fb->pitch; }
 
     physmap.total_RAM = total_RAM;
@@ -186,12 +186,8 @@ uint64_t reserve_required_tablespace(multiboot_parser_t* multiboot) {
 }
 
 /*
- * build_physmap - Map all RAM at PHYSMAP_VIRTUAL_BASE (0xFFFF800000000000), so virt = phys + base
- */
-/*
- * pat_init - Reprogram PAT entry 1 (PWT-only PTEs) from write-through to
- * write-combining, so the framebuffer can be mapped WC. Entries 0 (WB) and
- * 3 (PCD|PWT, UC) keep their defaults for RAM and device MMIO.
+ * pat_init - Flip PAT entry 1 (PWT only) from write through to write combining so the framebuffer can be WC.
+ * Entry 0 (WB) and 3 (UC) stay as they are
  */
 static void pat_init(void) {
     uint32_t a, b, c, d;
@@ -206,13 +202,16 @@ static void pat_init(void) {
 }
 
 /*
- * fb_cache_flags - Cache attribute bits for framebuffer mappings:
- * WC (PWT selects PAT entry 1) when available, UC otherwise
+ * fb_cache_flags - WC (PWT selects PAT entry 1) when available, UC otherwise
  */
 static uint64_t fb_cache_flags(void) {
     return pat_wc_ok ? PAGE_PWT : (PAGE_PWT | PAGE_PCD);
 }
 
+
+/*
+ * build_physmap - Map all RAM at PHYSMAP_VIRTUAL_BASE (0xFFFF800000000000), so virt = phys + base
+ */
 void build_physmap() {
     if (physmap.total_RAM == 0) {
         LOGF("[ERROR] No physmap has been built.\n");
@@ -316,8 +315,8 @@ void build_physmap() {
 }
 
 /*
- * QEMU_DUMP_PML4 - Walks the live page table and dumps its structure to serial
- * Note: Largely unused now that the kernel is stable, but can be useful for debugging early boot paging issues in QEMU
+ * QEMU_DUMP_PML4 - Dumps the live page table structure to serial
+ * Mostly unused now, but handy for early boot paging bugs in QEMU
  */
 void QEMU_DUMP_PML4(void) {
     uint64_t* PML4 = getPML4();

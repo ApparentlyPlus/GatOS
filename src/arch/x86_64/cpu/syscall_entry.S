@@ -13,9 +13,8 @@
 
 #include <kernel/caps.h>
 
-// Nothing ever points MSR_LSTAR at this without a scheduler (syscall_init,
-// the only thing that references syscall_entry, is gated the same way in
-// syscall.c) - see GATA_CAP_THREADS in kernel/caps.h.
+// Nothing points MSR_LSTAR at this without a scheduler (syscall_init, its only referrer, is gated
+// the same way in syscall.c), see GATA_CAP_THREADS in caps.h.
 #ifdef GATA_CAP_THREADS
 
 .intel_syntax noprefix

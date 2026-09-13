@@ -115,19 +115,19 @@ void cpu_init(void)
     cpuinfo.stepping = (a & 0xF);
 
     // feats
-    if (d & (1 << 6))  cpuinfo.features |= CF_PAE;
+    if (d & (1 << 6)) cpuinfo.features |= CF_PAE;
     if (d & (1 << 25)) cpuinfo.features |= CF_SSE;
     if (d & (1 << 26)) cpuinfo.features |= CF_SSE2;
-    if (c & (1 << 0))  cpuinfo.features |= CF_SSE3;
-    if (c & (1 << 9))  cpuinfo.features |= CF_SSSE3;
+    if (c & (1 << 0)) cpuinfo.features |= CF_SSE3;
+    if (c & (1 << 9)) cpuinfo.features |= CF_SSSE3;
     if (c & (1 << 19)) cpuinfo.features |= CF_SSE4_1;
     if (c & (1 << 20)) cpuinfo.features |= CF_SSE4_2;
     if (c & (1 << 28)) cpuinfo.features |= CF_AVX;
-    if (c & (1 << 5))  cpuinfo.features |= CF_VMX;
+    if (c & (1 << 5)) cpuinfo.features |= CF_VMX;
 
     if (max_basic >= 7) {
         cpuid(7, 0, &a, &b, &c, &d);
-        if (b & (1 << 7))  cpuinfo.features |= CF_SMEP;
+        if (b & (1 << 7)) cpuinfo.features |= CF_SMEP;
         if (b & (1 << 20)) cpuinfo.features |= CF_SMAP;
     }
 
@@ -139,7 +139,7 @@ void cpu_init(void)
         cpuid(0x80000001, 0, &a, &b, &c, &d);
         if (d & (1 << 20)) cpuinfo.features |= CF_NX;
         if (d & (1 << 29)) cpuinfo.features |= CF_64BIT;
-        if (c & (1 << 2))  cpuinfo.features |= CF_SVM;
+        if (c & (1 << 2)) cpuinfo.features |= CF_SVM;
     }
 
     if (max_ext >= 0x80000004) {
@@ -217,7 +217,7 @@ void cpu_idle_init(void) {
     else if ((d >> 20) & 0xF) mwait_cstate_hint = 0x40;
     else if ((d >> 16) & 0xF) mwait_cstate_hint = 0x30;
     else if ((d >> 12) & 0xF) mwait_cstate_hint = 0x20;
-    else if ((d >>  8) & 0xF) mwait_cstate_hint = 0x10;
+    else if ((d >> 8) & 0xF) mwait_cstate_hint = 0x10;
     else mwait_cstate_hint = 0x00;
 
     LOGF("[CPU] MONITOR/MWAIT: deepest C-state hint=0x%02x IBE=%u\n",
@@ -293,9 +293,9 @@ bool cpu_enable_feature(cpu_feature_t feature)
             cr0 = read_cr0();
             cr4 = read_cr4();
             cr0 &= ~(1 << 2); // Clear EM (Emulation)
-            cr0 |=  (1 << 1); // Set MP (Monitor Coprocessor)
-            cr4 |=  (1 << 9); // Set OSFXSR
-            cr4 |=  (1 << 10); // Set OSXMMEXCPT
+            cr0 |= (1 << 1); // Set MP (Monitor Coprocessor)
+            cr4 |= (1 << 9); // Set OSFXSR
+            cr4 |= (1 << 10); // Set OSXMMEXCPT
             write_cr0(cr0);
             write_cr4(cr4);
             return true;
