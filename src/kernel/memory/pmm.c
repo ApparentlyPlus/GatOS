@@ -201,7 +201,7 @@ static bool remove_specific(uint32_t order, uint64_t target_phys) {
 
     pmm_free_header_t* hdr = (pmm_free_header_t*)PHYSMAP_P2V(target_phys);
 
-    // Magic/order mismatch means allocated or different order - not corruption
+    // Magic/order mismatch means allocated or a different order, not corruption
     if (hdr->magic != PMM_FREE_BLOCK_MAGIC || hdr->order != order)
         return false;
 
@@ -247,10 +247,10 @@ static uint32_t size_to_order(uint64_t size_bytes) {
 }
 
 /*
- * partition_range_into_blocks - Greedy split of [start, end) into the largest aligned blocks, pushed to the freelists.
+ * split_range - Greedy split of [start, end) into the largest aligned blocks, pushed to the freelists.
  * Needs start aligned to min_block and end a multiple of it
  */
-static void partition_range_into_blocks(uint64_t range_start, uint64_t range_end) {
+static void split_range(uint64_t range_start, uint64_t range_end) {
     uint64_t cur = range_start;
 
     while (cur < range_end) {
@@ -668,7 +668,7 @@ static pmm_status_t pmm_mark_free_range(uint64_t start, uint64_t end) {
         }
     }
 
-    partition_range_into_blocks(start, end);
+    split_range(start, end);
     return PMM_OK;
 }
 

@@ -18,13 +18,12 @@
 #define VM_FLAG_WRITE        (1 << 0)
 #define VM_FLAG_EXEC         (1 << 1)
 #define VM_FLAG_USER         (1 << 2)
-// Physical range the VMM does not own, so it is never freed on unmap. Covers
-// device BARs but also RAM-backed process images, so it implies nothing about
-// cacheability - use VM_FLAG_DEVICE for that.
+// Physical range the VMM doesn't own, never freed on unmap. Covers device BARs and RAM-backed
+// process images, so it says nothing about cacheability (VM_FLAG_DEVICE does).
 #define VM_FLAG_FOREIGN (1 << 3)
 #define VM_FLAG_LAZY         (1 << 4)
-// Real device registers, mapped uncacheable. Deliberately separate from
-// FOREIGN: marking process images UC runs userspace straight off DRAM.
+// Real device registers, mapped uncacheable. Separate from FOREIGN on purpose: marking process
+// images UC would run userspace straight off DRAM.
 #define VM_FLAG_DEVICE       (1 << 5)
 
 // Return codes

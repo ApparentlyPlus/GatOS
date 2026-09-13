@@ -719,12 +719,12 @@ static void render_mem(console_t* c, const layout_t* L, const mem_sec_t* S) {
  */
 static const char* state_str(thread_state_t s) {
     switch (s) {
-        case T_READY:    return "READY";
-        case T_RUNNING:  return "RUNNING";
-        case T_BLOCKED:  return "BLOCKED";
+        case T_READY: return "READY";
+        case T_RUNNING: return "RUNNING";
+        case T_BLOCKED: return "BLOCKED";
         case T_SLEEPING: return "SLEEPING";
-        case T_DEAD:     return "DEAD";
-        default:         return "?";
+        case T_DEAD: return "DEAD";
+        default: return "?";
     }
 }
 
@@ -733,12 +733,12 @@ static const char* state_str(thread_state_t s) {
  */
 static uint8_t state_color(thread_state_t s) {
     switch (s) {
-        case T_RUNNING:  return CONSOLE_COLOR_LIGHT_GREEN;
-        case T_READY:    return CONSOLE_COLOR_GREEN;
+        case T_RUNNING: return CONSOLE_COLOR_LIGHT_GREEN;
+        case T_READY: return CONSOLE_COLOR_GREEN;
         case T_SLEEPING: return CONSOLE_COLOR_YELLOW;
-        case T_BLOCKED:  return CONSOLE_COLOR_LIGHT_CYAN;
-        case T_DEAD:     return CONSOLE_COLOR_DARK_GRAY;
-        default:         return CONSOLE_COLOR_LIGHT_GRAY;
+        case T_BLOCKED: return CONSOLE_COLOR_LIGHT_CYAN;
+        case T_DEAD: return CONSOLE_COLOR_DARK_GRAY;
+        default: return CONSOLE_COLOR_LIGHT_GRAY;
     }
 }
 

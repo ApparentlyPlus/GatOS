@@ -18,12 +18,10 @@
 
 #pragma region Internal Helpers & Globals
 
-// lapic_base, lapic_write/read/eoi stay always-available below: spinlock.c
-// (lapic_get_id, inline in apic.h) and interrupts.c's IRQ dispatch
-// (lapic_eoi) are foundational and used regardless of capability level.
-// They're already safe pre-init (lapic_base == 0 makes them all no-ops),
-// which is exactly the state a build with neither GATA_CAP_THREADS nor
-// GATA_CAP_INPUT leaves them in, since nothing ever calls apic_init().
+// lapic_base, lapic_write/read/eoi stay always available: spinlock.c (lapic_get_id, inline in
+// apic.h) and interrupts.c's IRQ dispatch (lapic_eoi) use them at every capability level. They're
+// safe pre-init (lapic_base == 0 makes them no-ops), which is the state builds without THREADS or
+// INPUT leave them in since apic_init() never runs.
 uint64_t lapic_base = 0;
 
 void lapic_write(uint32_t reg, uint32_t value) {
@@ -44,11 +42,8 @@ void lapic_eoi(void) {
 }
 
 /*
- * disable_pic - Disable the legacy 8259 PICs. Always available and always
- * called from idt_init() (before pretty much anything else) regardless of
- * capability level: an undisabled legacy PIC can still fire a spurious IRQ
- * with no handler registered for it, crashing builds that never bring up
- * the real APIC.
+ * disable_pic - Always runs from idt_init(), whatever the capability level: a legacy PIC left unmasked can
+ * fire a spurious IRQ with no handler and crash builds that never bring up the APIC
  */
 void disable_pic(void) {
 
@@ -80,10 +75,8 @@ void disable_pic(void) {
     LOGF("[APIC] Legacy PIC disabled and masked.\n");
 }
 
-// Everything below actually brings up the LAPIC/IOAPIC (MADT parsing via
-// ACPI, vmm_alloc for MMIO mapping) - dead weight without
-// GATA_NEEDS_INTERRUPT_SUBSYS (kernel/caps.h), since exceptions are handled
-// straight off the IDT and never need a real APIC.
+// Everything below brings up the LAPIC/IOAPIC (MADT via ACPI, vmm_alloc for MMIO). Dead weight
+// without GATA_NEEDS_INTERRUPT_SUBSYS (caps.h), exceptions are handled straight off the IDT.
 #ifdef GATA_NEEDS_INTERRUPT_SUBSYS
 
 static uint64_t ioapic_base = 0;
@@ -140,7 +133,7 @@ void lapic_init(void) {
             MADTRecordHeader* header = (MADTRecordHeader*)start;
             if (header->type == MADT_TYPE_NMI) {
                 MADT_NMI* nmi = (MADT_NMI*)header;
-                // 0xFF targets all processors; otherwise match by local APIC ID
+                // 0xFF targets all processors, otherwise match by local APIC ID
                 if (nmi->acpi_processor_id == 0xFF || nmi->acpi_processor_id == my_id) {
                     uint32_t lvt_reg = (nmi->lint == 0) ? LAPIC_LVT_LINT0 : LAPIC_LVT_LINT1;
                     lapic_write(lvt_reg, (4 << 8));
@@ -251,7 +244,7 @@ void ioapic_redirect(uint8_t irq, uint8_t vector, uint32_t dest_core, uint16_t f
     uint8_t trigger = (flags >> 2) & 0x03;
 
     if (polarity == 0x03) entry |= (1 << 13);
-    if (trigger == 0x03)  entry |= (1 << 15);
+    if (trigger == 0x03) entry |= (1 << 15);
 
     entry |= ((uint64_t)dest_core << 56);
 

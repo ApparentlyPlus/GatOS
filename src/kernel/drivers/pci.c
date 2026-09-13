@@ -10,9 +10,8 @@
 #include <arch/x86_64/memory/paging.h>
 #include <kernel/debug.h>
 
-// Only xhci.c uses PCI (to find the xHCI controller) - dead weight without
-// USB keyboard support. See GATA_KBD_EXTERNAL/GATA_KBD_HOTPLUG in
-// kernel/caps.h.
+// Only xhci.c uses PCI (to find the controller), dead weight without USB keyboard support, see
+// GATA_KBD_EXTERNAL/GATA_KBD_HOTPLUG in caps.h.
 #if defined(GATA_KBD_EXTERNAL) || defined(GATA_KBD_HOTPLUG)
 
 #pragma region I dont even know bro
@@ -121,9 +120,9 @@ void pci_init(void) {
 }
 
 /*
- * pci_get_xhci_controllers - Finds all xHCI USB controllers (takes a moment)
+ * pci_find_xhci - Finds all xHCI USB controllers (takes a moment)
  */
-int pci_get_xhci_controllers(pci_dev_t *out_arr, int max_out) {
+int pci_find_xhci(pci_dev_t *out_arr, int max_out) {
     int found = 0;
     for (int b = 0; b < 256; b++) {
         for (int d = 0; d < 32; d++) {

@@ -18,8 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// This entire file is dead weight without a heap to manage - see
-// GATA_CAP_MEM in kernel/caps.h.
+// Dead weight without a heap to manage, see GATA_CAP_MEM in caps.h.
 #ifdef GATA_CAP_MEM
 
 // Magic numbers for validation
@@ -1047,7 +1046,7 @@ void kfree(void* ptr) {
 }
 
 /*
- * krealloc - Kernel realloc; preserves original behavior and API
+ * krealloc - Kernel realloc, same behavior and API as before
  */
 void* krealloc(void* ptr, size_t size) {
     if (!ptr) return kmalloc(size);

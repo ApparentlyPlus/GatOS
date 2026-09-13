@@ -18,7 +18,7 @@ static uint8_t ext_glyphs[FONT_EXT_GLYPHS * FONT_MAX_CHARSIZE];
 static int ext_h = 16;
 
 /*
- * grid - Fill a gw x gh sub-cell grid; bit (gy*gw + gx) selects a sub-cell
+ * grid - Fill a gw x gh sub-cell grid, bit (gy*gw + gx) selects a sub-cell
  */
 static void grid(uint8_t* g, int h, int gw, int gh, uint32_t mask) {
     for (int gy = 0; gy < gh; gy++) {
@@ -110,7 +110,7 @@ static void box_arms(uint32_t cp, uint8_t* a, uint8_t* dash, uint8_t* arc, uint8
             m = (v == 0u) ? 0u : (v == 1u) ? 4u : (v <= 4u) ? v - 1u : v;
             a[BX_UP] = (uint8_t)((m & 1u) ? 2 : 1);
             a[BX_DN] = (uint8_t)((m & 2u) ? 2 : 1);
-            a[g ? BX_LF : BX_RT]  = (uint8_t)((m & 4u) ? 2 : 1);
+            a[g ? BX_LF : BX_RT] = (uint8_t)((m & 4u) ? 2 : 1);
         } else {
             m = ((v & 3u) << 1) | (v >> 2);
             a[(g == 3u) ? BX_UP : BX_DN] = (uint8_t)((m & 1u) ? 2 : 1);
@@ -184,7 +184,7 @@ static void synth_box(uint8_t* g, int h, uint32_t cp) {
 
     if (diag) {
         for (y = 0; y < h; y++) {
-            if (diag & 2u) { x = y * 7 / (h - 1);           g[y] |= (uint8_t)(0x80u >> x); }
+            if (diag & 2u) { x = y * 7 / (h - 1); g[y] |= (uint8_t)(0x80u >> x); }
             if (diag & 1u) { x = (h - 1 - y) * 7 / (h - 1); g[y] |= (uint8_t)(0x80u >> x); }
         }
         return;

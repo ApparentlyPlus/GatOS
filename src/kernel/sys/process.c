@@ -17,8 +17,7 @@
 #include <klibc/string.h>
 #include <klibc/stdio.h>
 
-// This entire file is dead weight without a scheduler to run processes on -
-// see GATA_CAP_THREADS in kernel/caps.h.
+// Dead weight without a scheduler to run processes on, see GATA_CAP_THREADS in caps.h.
 #ifdef GATA_CAP_THREADS
 
 static pid_t next_pid = 1;
@@ -245,8 +244,8 @@ thread_t* thread_create(process_t* process, const char* name, void (*entry)(void
 
     } else {
         // entry runs via thread_wrap on a fresh kstack
-        thread->context.iret_cs  = KERNEL_CS;
-        thread->context.iret_ss  = KERNEL_DS;
+        thread->context.iret_cs = KERNEL_CS;
+        thread->context.iret_ss = KERNEL_DS;
         thread->context.iret_rip = (uint64_t)thread_wrap;
         thread->context.iret_rsp = stack_top - 8;
 

@@ -13,8 +13,7 @@
 #include <kernel/sys/panic.h>
 #include <klibc/string.h>
 
-// This entire file is dead weight without a scheduler - see GATA_CAP_THREADS
-// in kernel/caps.h.
+// Dead weight without a scheduler, see GATA_CAP_THREADS in caps.h.
 #ifdef GATA_CAP_THREADS
 
 // TTY Manager State
@@ -308,9 +307,6 @@ void tty_header_write(tty_t* tty, size_t row, const char* text, uint8_t fg, uint
 #endif
 }
 
-/*
- * tty_echo - Echo one input character to wherever this TTY renders
- */
 static void tty_echo(tty_t* tty, char c) {
 #ifdef GATA_CAP_FRAMEBUFFER
     if (tty->console) { con_putc(tty->console, c); return; }

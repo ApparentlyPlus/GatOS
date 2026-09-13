@@ -21,9 +21,8 @@
 #include <klibc/string.h>
 #include <klibc/stdio.h>
 
-// Only needed once there's a scheduler timer tick or keyboard IRQ to route
-// (GATA_NEEDS_INTERRUPT_SUBSYS in kernel/caps.h, which already implies a
-// heap - this maps HPET MMIO through the VMM).
+// Only needed once there's a scheduler tick or keyboard IRQ to route (GATA_NEEDS_INTERRUPT_SUBSYS
+// in caps.h, implies a heap: HPET MMIO is mapped through the VMM).
 #ifdef GATA_NEEDS_INTERRUPT_SUBSYS
 
 #pragma region Internal Globals
@@ -450,9 +449,8 @@ uint64_t get_uptime_ms(void) {
 }
 
 /*
- * get_uptime_ns - Returns the number of nanoseconds since the kernel booted
- * Split division keeps everything in 64 bits: delta * 1e6 alone overflows
- * u64 after ~1.7h at 3 GHz (and no libgcc means no 128-bit divide)
+ * get_uptime_ns - Nanoseconds since boot. The split division stays in 64 bits: delta * 1e6 overflows
+ * u64 after ~1.7h at 3 GHz, and without libgcc there's no 128-bit divide
  */
 uint64_t get_uptime_ns(void) {
     if (tsc_tpm == 0) return 0;

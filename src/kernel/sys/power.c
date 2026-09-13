@@ -15,10 +15,9 @@
 #include <kernel/debug.h>
 #include <klibc/string.h>
 
-// power_off/reboot need ACPI (S5); power_rapl_* need timers.c's calibrated
-// uptime - both only ever called from kmain's interactive test loop, which
-// itself only exists with GATA_CAP_INPUT (implies GATA_NEEDS_INTERRUPT_SUBSYS,
-// kernel/caps.h).
+// power_off/reboot need ACPI (S5), power_rapl_* need timers.c's calibrated uptime. Both are only
+// called from kmain's interactive test loop, which exists only with GATA_CAP_INPUT (implies
+// GATA_NEEDS_INTERRUPT_SUBSYS, caps.h).
 #ifdef GATA_NEEDS_INTERRUPT_SUBSYS
 
 #define SLP_EN (1 << 13)

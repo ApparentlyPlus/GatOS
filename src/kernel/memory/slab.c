@@ -16,8 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// This entire file is dead weight without a heap - see GATA_CAP_MEM in
-// kernel/caps.h.
+// Dead weight without a heap, see GATA_CAP_MEM in caps.h.
 #ifdef GATA_CAP_MEM
 
 // Magic numbers / constants
@@ -50,7 +49,7 @@ typedef struct slab {
     struct slab* prev;
     slab_cache_t* cache;
     uint64_t slab_phys;
-    uint8_t  list_id;   // tracks which list this slab is on
+    uint8_t list_id; // tracks which list this slab is on
 } slab_t;
 
 // free object header embedded inside the object when it's free
@@ -68,7 +67,7 @@ typedef struct {
     uint64_t alloc_timestamp;
 } slab_alloc_header_t;
 
-// slab cache structure - minor reformatting but same fields
+// slab cache structure
 struct slab_cache {
     uint32_t magic;
     char name[SLAB_CACHE_NAME_LEN];
@@ -96,7 +95,7 @@ static slab_stats_t stats;
 static spinlock_t slab_list_lock;
 
 // Forward declarations
-static slab_cache_t* slab_cache_find_internal(const char* name);
+static slab_cache_t* cache_find_locked(const char* name);
 
 #pragma region Validation Helpers
 
@@ -208,7 +207,7 @@ static void slab_remove_from_list(slab_t** list_head, slab_t* slab) {
 }
 
 /*
- * slab_add_to_list - add slab to head of list (LIFO style); records list_id
+ * slab_add_to_list - add slab to head of list (LIFO style), records list_id
  */
 static void slab_add_to_list(slab_t** list_head, slab_t* slab, uint8_t list_id) {
     if (!slab) return;
@@ -225,7 +224,7 @@ static void slab_add_to_list(slab_t** list_head, slab_t* slab, uint8_t list_id) 
 }
 
 /*
- * slab_move_to_list - convenience wrapper (remove then add); records list_id
+ * slab_move_to_list - convenience wrapper (remove then add), records list_id
  */
 static void slab_move_to_list(slab_t** from_list, slab_t** to_list, slab_t* slab, uint8_t to_id) {
     slab_remove_from_list(from_list, slab);
@@ -464,7 +463,7 @@ slab_cache_t* slab_cache_create(const char* name, size_t obj_size,
         return NULL;
     }
 
-    if (slab_cache_find_internal(name)) {
+    if (cache_find_locked(name)) {
         LOGF("[SLAB] Cache '%s' already exists\n", name);
         spinlock_release(&slab_list_lock, list_flags);
         return NULL;
@@ -549,9 +548,9 @@ void slab_cache_destroy(slab_cache_t* cache) {
 }
 
 /*
- * slab_cache_find_internal - find a cache by name (assumes lock is held)
+ * cache_find_locked - find a cache by name (assumes lock is held)
  */
-static slab_cache_t* slab_cache_find_internal(const char* name) {
+static slab_cache_t* cache_find_locked(const char* name) {
     slab_cache_t* cache = caches;
     while (cache) {
         if (!cache_validate(cache)) return NULL;
@@ -567,7 +566,7 @@ slab_cache_t* slab_cache_find(const char* name) {
     if (!slab_inited || !name) return NULL;
 
     bool flags = spinlock_acquire(&slab_list_lock);
-    slab_cache_t* cache = slab_cache_find_internal(name);
+    slab_cache_t* cache = cache_find_locked(name);
     spinlock_release(&slab_list_lock, flags);
 
     return cache;
@@ -861,7 +860,7 @@ void slab_dump_all_caches(void) {
             break;
         }
 
-        // list lock is held; dump acquires cache lock - safe because order is list -> cache
+        // list lock is held and dump takes the cache lock, safe because the order is list -> cache
         slab_cache_dump(cache);
         LOGF("\n");
         cache = cache->next;
