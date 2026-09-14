@@ -67,7 +67,7 @@ bool kernel_bootstrap(void* mb_info, multiboot_parser_t* mb, bool verbose, const
 	QEMU_LOG("Multiboot structure parsed and copied to higher half", TOTAL_DBG);
 
 	// Early paging and physmap
-	reserve_required_tablespace(mb);
+	reserve_tables(mb);
 	QEMU_LOG("Reserved the required space for page tables in the kernel region", TOTAL_DBG);
 
 	cleanup_kpt(0x0, get_kend(false));
@@ -96,7 +96,7 @@ bool kernel_bootstrap(void* mb_info, multiboot_parser_t* mb, bool verbose, const
 	for (size_t i = 0; i < mb->memory_map_length; i++) {
 		uintptr_t region_start, region_end;
 		uint32_t region_type;
-		if (multiboot_get_memory_region(mb, i, &region_start, &region_end, &region_type) != 0)
+		if (multiboot_mem_region(mb, i, &region_start, &region_end, &region_type) != 0)
 			continue;
 		if (region_type != MULTIBOOT_MEMORY_AVAILABLE){
 			vmm_add_mmio(region_end - region_start);
@@ -190,9 +190,9 @@ bool kernel_bootstrap(void* mb_info, multiboot_parser_t* mb, bool verbose, const
 		kprintf("[KERNEL] Heap and Slab allocators initialized.\n");
 		kprintf("[KERNEL] Syscall Interface (MSRs) enabled.\n");
 		kprintf("[KERNEL] Framebuffer resolution %dx%dx%d initialized.\n",
-	           multiboot_get_framebuffer(mb)->width,
-	           multiboot_get_framebuffer(mb)->height,
-	           multiboot_get_framebuffer(mb)->bpp);
+	           multiboot_framebuffer(mb)->width,
+	           multiboot_framebuffer(mb)->height,
+	           multiboot_framebuffer(mb)->bpp);
 		kprintf("[KERNEL] Dynamic TTY subsystem online.\n");
 		kprintf("[KERNEL] Use ALT+Tab to cycle between available consoles.\n");
 	}

@@ -72,7 +72,7 @@ RSDP2Descriptor* acpi_find_rsdp(multiboot_parser_t* parser) {
     if (!parser || !parser->initialized || !parser->info)
         return NULL;
 
-    multiboot_acpi_t* acpi_tag = multiboot_get_acpi_rsdp(parser);
+    multiboot_acpi_t* acpi_tag = multiboot_acpi_rsdp(parser);
     if (!acpi_tag)
         return NULL;
 

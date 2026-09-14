@@ -122,10 +122,10 @@ void cleanup_kpt(uintptr_t start, uintptr_t end) {
 }
 
 /*
- * reserve_required_tablespace - Sizes RAM from the multiboot2 struct, returns the bytes of page tables needed to map all of it
+ * reserve_tables - Sizes RAM from the multiboot2 struct, returns the bytes of page tables needed to map all of it
  */
-uint64_t reserve_required_tablespace(multiboot_parser_t* multiboot) {
-    uint64_t total_RAM = align_up(multiboot_get_total_RAM(multiboot, MEASUREMENT_UNIT_BYTES), PAGE_SIZE);
+uint64_t reserve_tables(multiboot_parser_t* multiboot) {
+    uint64_t total_RAM = align_up(multiboot_total_ram(multiboot, MEASUREMENT_UNIT_BYTES), PAGE_SIZE);
 
     // Table space sized for RAM only
     uint64_t total_pages = total_RAM / PAGE_SIZE;
@@ -154,7 +154,7 @@ uint64_t reserve_required_tablespace(multiboot_parser_t* multiboot) {
 	for (size_t i = 0; i < (*multiboot).memory_map_length; i++) {
 		uintptr_t region_start, region_end;
 		uint32_t region_type;
-		if (multiboot_get_memory_region(multiboot, i, &region_start, &region_end, &region_type) != 0)
+		if (multiboot_mem_region(multiboot, i, &region_start, &region_end, &region_type) != 0)
 			continue;
 
         // If the tablespace end falls within this region, it must be available RAM
@@ -165,7 +165,7 @@ uint64_t reserve_required_tablespace(multiboot_parser_t* multiboot) {
 
     // Store fb info for build_physmap, don't inflate table_bytes
     uint64_t fb_phys = 0, fb_size = 0;
-    multiboot_framebuffer_t* fb = multiboot_get_framebuffer(multiboot);
+    multiboot_framebuffer_t* fb = multiboot_framebuffer(multiboot);
     if (fb) { fb_phys = fb->addr; fb_size = (uint64_t)fb->height * fb->pitch; }
 
     physmap.total_RAM = total_RAM;

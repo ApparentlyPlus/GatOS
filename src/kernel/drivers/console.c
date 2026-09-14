@@ -385,7 +385,7 @@ static void emit_cp(console_t* con, uint32_t cp) {
     extern tty_t* volatile active_tty;
     bool active = (active_tty && active_tty->console == con);
 
-    if (cp == '\n')      { con->cx = 0; con->cy++; }
+    if (cp == '\n') { con->cx = 0; con->cy++; }
     else if (cp == '\r') { con->cx = 0; }
     else if (cp == '\b') {
         if (con->cx > 0) con->cx--;
@@ -486,9 +486,9 @@ static void _con_process_byte(console_t* con, uint8_t byte) {
         else { con->ansi_st = 0; emit_cp(con, '\x1b'); emit_cp(con, byte); }
         return;
     } else if (con->ansi_st == 2) {
-        if      (byte == 'H') { con->cx = 0; con->cy = con->header_rows; con->ansi_st = 0; }
+        if (byte == 'H') { con->cx = 0; con->cy = con->header_rows; con->ansi_st = 0; }
         else if (byte == '2') { con->ansi_st = 3; }
-        else                  { con->ansi_st = 0; }
+        else { con->ansi_st = 0; }
         return;
     } else if (con->ansi_st == 3) {
         if (byte == 'J') {
@@ -539,7 +539,7 @@ utf8_restart:
 
     con->u8cp = (con->u8cp << 6) | (byte & 0x3Fu);
     if (--con->u8n == 0) {
-        uint32_t cp  = con->u8cp;
+        uint32_t cp = con->u8cp;
         uint32_t min = (con->u8lead < 0xE0u) ? 0x80u
                      : (con->u8lead < 0xF0u) ? 0x800u : 0x10000u;
         if (cp < min || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFD;
@@ -629,7 +629,7 @@ void con_set_color(console_t* con, uint8_t foreground, uint8_t background) {
  */
 void con_enable_cursor(console_t* con, bool enabled) {
     bool flags = spinlock_acquire(&con->lock);
-    if (con->on && !enabled)  render_cursor(con, false);
+    if (con->on && !enabled) render_cursor(con, false);
     else if (!con->on && enabled) render_cursor(con, true);
     con->on = enabled;
     spinlock_release(&con->lock, flags);
@@ -778,7 +778,7 @@ static void crash_scroll(void) {
  * crash_emit - Render one codepoint straight to the framebuffer, never touches the shadow
  */
 static void crash_emit(uint32_t cp) {
-    if      (cp == '\n') { ccx = 0; ccy++; }
+    if (cp == '\n') { ccx = 0; ccy++; }
     else if (cp == '\r') { ccx = 0; }
     else if (cp == '\t') { ccx = (ccx + 4) & ~3u; }
     else if (cp == '\b') {
@@ -853,11 +853,11 @@ void con_crash_printf(const char* fmt, ...) {
  */
 void console_init(multiboot_parser_t* parser) {
     font_init();
-    multiboot_framebuffer_t* mbfb = multiboot_get_framebuffer(parser);
+    multiboot_framebuffer_t* mbfb = multiboot_framebuffer(parser);
     if (!mbfb) return;
     fb_phys = mbfb->addr;
-    fb_w = mbfb->width;  fb_h = mbfb->height;
-    fb_pitch = mbfb->pitch;  fb_bpp = mbfb->bpp;
+    fb_w = mbfb->width; fb_h = mbfb->height;
+    fb_pitch = mbfb->pitch; fb_bpp = mbfb->bpp;
     fb_sz = fb_h * fb_pitch;
     fb = (uint8_t*)PHYSMAP_P2V(fb_phys);
     fh = font_get_current()->header->charsize;
@@ -902,5 +902,5 @@ void console_clear(uint8_t background) {
         con_clear(active_tty->console, background);
 }
 
-size_t console_get_width()  { return cols; }
+size_t console_get_width() { return cols; }
 size_t console_get_height() { return rows; }

@@ -28,7 +28,7 @@ extern uintptr_t KPHYS_START;
 extern uintptr_t KPHYS_END;
 
 
-// Runtime kernel extent, tracked in paging.c, KEND is bumped by reserve_required_tablespace 
+// Runtime kernel extent, tracked in paging.c, KEND is bumped by reserve_tables 
 // to include page table space. All callers must use get_kend() to read the authoritative value.
 extern uint64_t KSTART;
 extern uint64_t KEND;
