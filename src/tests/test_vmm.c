@@ -23,9 +23,9 @@ typedef struct { ttype_t type; vmm_t* vmm; void* addr; size_t sz; bool on; } vmt
 
 #define MT 2048
 static vmtr_t tr[MT];
-static int    tidx         = 0;
-static int    ntests  = 0;
-static int    npass = 0;
+static int tidx = 0;
+static int ntests = 0;
+static int npass = 0;
 
 #pragma region Tracker
 
@@ -641,11 +641,11 @@ static void run_test(const char* name, bool (*fn)(void)) {
     bool pass = fn();
     if (tidx > 0) { LOGF("[WARN] leak (cleaning) ... "); tr_free(); }
     if (pass) { npass++; LOGF("[PASS]\n"); }
-    else       { LOGF("[FAIL]\n"); }
+    else { LOGF("[FAIL]\n"); }
 }
 
 void test_vmm(void) {
-    ntests  = 0;
+    ntests = 0;
     npass = 0;
 
     LOGF("\n--- BEGIN VMM TEST ---\n");

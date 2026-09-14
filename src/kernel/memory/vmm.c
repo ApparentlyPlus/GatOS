@@ -34,7 +34,7 @@ typedef struct vmo_ext {
     uint32_t red_zone_pre;
     vm_object public;
     uint32_t red_zone_post;
-    size_t   pg_size;
+    size_t pg_size;
     uint64_t phys_base;
     uint64_t phys_length;
     avl_node_t vma_node;
@@ -111,7 +111,7 @@ static int vma_cmp(const avl_node_t* a, const avl_node_t* b) {
     uintptr_t ba = AVL_ENTRY(a, vmo_ext, vma_node)->public.base;
     uintptr_t bb = AVL_ENTRY(b, vmo_ext, vma_node)->public.base;
     if (ba < bb) return -1;
-    if (ba > bb) return  1;
+    if (ba > bb) return 1;
     return 0;
 }
 
@@ -549,7 +549,7 @@ void vmm_destroy_page_table(uint64_t table_phys, bool purge, int level) {
     }
 }
 
-static vmm_status_t vmm_copy_kernel_mappings(uint64_t dest_pt_root) {
+static vmm_status_t vmm_copy_kmaps(uint64_t dest_pt_root) {
     if (!kernel_vmm) return VMM_ERR_NOT_INIT;
 
     // PML4 kernel entries are static so no lock needed here
@@ -645,7 +645,7 @@ vmm_status_t vmm_alloc(vmm_t* vmm_pub, size_t length, size_t flags, void* arg, v
     }
 
     // Determine page table flags and map the pages
-    obj->phys_base   = (flags & VM_FLAG_FOREIGN) ? VMM_PHYS_NONE : phys_base;
+    obj->phys_base = (flags & VM_FLAG_FOREIGN) ? VMM_PHYS_NONE : phys_base;
     obj->phys_length = (flags & VM_FLAG_FOREIGN) ? 0 : length;
     bool is_user_vmm = !vmm->is_kernel;
     uint64_t pt_flags = vmm_convert_vm_flags(flags, vmm->is_kernel);
@@ -779,7 +779,7 @@ vmm_status_t vmm_alloc_at(vmm_t* vmm_pub, void* desired_addr, size_t length, siz
         }
     }
 
-    obj->phys_base   = (flags & VM_FLAG_FOREIGN) ? VMM_PHYS_NONE : phys_base;
+    obj->phys_base = (flags & VM_FLAG_FOREIGN) ? VMM_PHYS_NONE : phys_base;
     obj->phys_length = (flags & VM_FLAG_FOREIGN) ? 0 : length;
     bool is_user_vmm = !vmm->is_kernel;
     uint64_t pt_flags = vmm_convert_vm_flags(flags, vmm->is_kernel);
@@ -878,8 +878,8 @@ vmm_status_t vmm_free(vmm_t* vmm_pub, void* addr) {
         pages and free only the ones that were actually faulted in. 
         */
 
-        uintptr_t base   = cur->public.base;
-        size_t    length = cur->public.length;
+        uintptr_t base = cur->public.base;
+        size_t length = cur->public.length;
 
         if (has_pmm_backing && cur->phys_base != VMM_PHYS_NONE) {
             // Free any grown pages
@@ -961,7 +961,7 @@ vmm_t* vmm_create(uintptr_t alloc_base, uintptr_t alloc_end) {
     }
 
     if (kernel_vmm) {
-        vmm_status_t status = vmm_copy_kernel_mappings(pt_root);
+        vmm_status_t status = vmm_copy_kmaps(pt_root);
         if (status != VMM_OK) {
             pmm_free(pt_root, PAGE_SIZE);
             slab_free(vmm_cache, vmm_mem);
@@ -1008,8 +1008,8 @@ void vmm_destroy(vmm_t* vmm_pub) {
             } else {
                 // No arch_unmap_page needed, vmm_destroy_page_table frees
                 // the entire page table structure immediately after this loop
-                uintptr_t base   = cur->public.base;
-                size_t    length = cur->public.length;
+                uintptr_t base = cur->public.base;
+                size_t length = cur->public.length;
 
                 if (cur->phys_base != VMM_PHYS_NONE) {
                     if (cur->phys_length == length) {

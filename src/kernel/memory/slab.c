@@ -45,7 +45,7 @@ typedef struct slab {
     struct slab* prev;
     slab_cache_t* cache;
     uint64_t slab_phys;
-    uint8_t  list_id;   // tracks which list this slab is on
+    uint8_t list_id; // tracks which list this slab is on
 } slab_t;
 
 // free object header embedded inside the object when it's free
@@ -91,7 +91,7 @@ static slab_stats_t stats;
 static spinlock_t slab_list_lock;
 
 // Forward declarations
-static slab_cache_t* slab_cache_find_internal(const char* name);
+static slab_cache_t* cache_find_locked(const char* name);
 
 #pragma region Validation Helpers
 
@@ -459,7 +459,7 @@ slab_cache_t* slab_cache_create(const char* name, size_t obj_size,
         return NULL;
     }
 
-    if (slab_cache_find_internal(name)) {
+    if (cache_find_locked(name)) {
         LOGF("[SLAB] Cache '%s' already exists\n", name);
         spinlock_release(&slab_list_lock, list_flags);
         return NULL;
@@ -544,9 +544,9 @@ void slab_cache_destroy(slab_cache_t* cache) {
 }
 
 /*
- * slab_cache_find_internal - find a cache by name (assumes lock is held)
+ * cache_find_locked - find a cache by name (assumes lock is held)
  */
-static slab_cache_t* slab_cache_find_internal(const char* name) {
+static slab_cache_t* cache_find_locked(const char* name) {
     slab_cache_t* cache = caches;
     while (cache) {
         if (!cache_validate(cache)) return NULL;
@@ -562,7 +562,7 @@ slab_cache_t* slab_cache_find(const char* name) {
     if (!slab_inited || !name) return NULL;
 
     bool flags = spinlock_acquire(&slab_list_lock);
-    slab_cache_t* cache = slab_cache_find_internal(name);
+    slab_cache_t* cache = cache_find_locked(name);
     spinlock_release(&slab_list_lock, flags);
 
     return cache;
