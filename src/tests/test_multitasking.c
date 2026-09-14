@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-static int ntests  = 0;
+static int ntests = 0;
 static int npass = 0;
 
 #pragma region Helpers
@@ -422,11 +422,11 @@ static void run_test(const char* name, bool (*fn)(void)) {
     LOGF("[TEST] %-40s ", name);
     bool pass = fn();
     if (pass) { npass++; LOGF("[PASS]\n"); }
-    else       { LOGF("[FAIL]\n"); }
+    else { LOGF("[FAIL]\n"); }
 }
 
 void test_multitasking(void) {
-    ntests  = 0;
+    ntests = 0;
     npass = 0;
 
     LOGF("\n--- BEGIN MULTITASKING TEST ---\n");

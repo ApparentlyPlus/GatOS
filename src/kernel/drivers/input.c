@@ -44,7 +44,7 @@ void input_handle_key(key_event_t event) {
 
     // If we have an active TTY, route the key event to it
     if (active_tty) {
-        char c = keyboard_keycode_to_ascii(event);
+        char c = keycode_to_ascii(event);
         if (c) {
             tty_input(active_tty, c);
         } else if (event.keycode == KEY_BACKSPACE) {

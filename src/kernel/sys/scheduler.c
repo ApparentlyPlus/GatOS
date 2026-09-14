@@ -25,10 +25,10 @@ static thread_t* rq_tail = NULL;
 
 // CPU utilisation counters (incremented in IRQ context, no locking needed)
 static volatile uint64_t ticks_total = 0;
-static volatile uint64_t ticks_idle  = 0;
+static volatile uint64_t ticks_idle = 0;
 
 static avl_tree_t sleep_tree;
-static thread_t*  dead_head = NULL;
+static thread_t* dead_head = NULL;
 
 static thread_t* idle = NULL;
 static process_t* idle_proc = NULL;
@@ -49,9 +49,9 @@ static int sleep_cmp(const avl_node_t* a, const avl_node_t* b) {
     const thread_t* ta = AVL_ENTRY(a, thread_t, sleep_node);
     const thread_t* tb = AVL_ENTRY(b, thread_t, sleep_node);
     if (ta->wake_at < tb->wake_at) return -1;
-    if (ta->wake_at > tb->wake_at) return  1;
+    if (ta->wake_at > tb->wake_at) return 1;
     if (ta->tid < tb->tid) return -1;
-    if (ta->tid > tb->tid) return  1;
+    if (ta->tid > tb->tid) return 1;
     return 0;
 }
 

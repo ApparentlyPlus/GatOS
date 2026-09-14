@@ -233,7 +233,7 @@ void ioapic_redirect(uint8_t irq, uint8_t vector, uint32_t dest_core, uint16_t f
     uint8_t trigger = (flags >> 2) & 0x03;
 
     if (polarity == 0x03) entry |= (1 << 13);
-    if (trigger == 0x03)  entry |= (1 << 15);
+    if (trigger == 0x03) entry |= (1 << 15);
 
     entry |= ((uint64_t)dest_core << 56);
 

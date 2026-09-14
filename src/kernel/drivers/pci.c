@@ -115,9 +115,9 @@ void pci_init(void) {
 }
 
 /*
- * pci_get_xhci_controllers - Finds all xHCI USB controllers (takes a moment)
+ * pci_find_xhci - Finds all xHCI USB controllers (takes a moment)
  */
-int pci_get_xhci_controllers(pci_dev_t *out_arr, int max_out) {
+int pci_find_xhci(pci_dev_t *out_arr, int max_out) {
     int found = 0;
     for (int b = 0; b < 256; b++) {
         for (int d = 0; d < 32; d++) {

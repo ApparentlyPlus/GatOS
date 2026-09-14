@@ -240,8 +240,8 @@ thread_t* thread_create(process_t* process, const char* name, void (*entry)(void
 
     } else {
         // entry runs via thread_wrap on a fresh kstack
-        thread->context.iret_cs  = KERNEL_CS;
-        thread->context.iret_ss  = KERNEL_DS;
+        thread->context.iret_cs = KERNEL_CS;
+        thread->context.iret_ss = KERNEL_DS;
         thread->context.iret_rip = (uint64_t)thread_wrap;
         thread->context.iret_rsp = stack_top - 8;
 
