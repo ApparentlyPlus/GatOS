@@ -1,41 +1,56 @@
 # Chapter 8: The Virtual Memory Manager
 
-Last chapter promised a boss fight, and here it is. Welcome! If you made it through the buddy allocator and the slab, you are more ready for this than you think. Grab a coffee, though. It's a long one.
+Last chapter promised a boss fight, so let's load the healthbar. 
+
+Welcome back!
+
+If you made it through the buddy allocator and the slab, you are more ready for this than you think. You also have a questionable interest in hearing about data structures, algorithms, and system design. I bet you're the most fun person to be around in parties. That's a good superpower, because god knows you'll need it today. Grab a coffee. Get comfortable. This is gonna be a long one.
 
 So far, every allocator we have built deals in physical memory. The PMM hands out pages and merges buddies as it goes. The slab packs small objects into those pages, so a 40 byte struct no longer costs us 4 KiB. Both of them reach memory through the physmap.
 
-The virtual address space, on the other hand, has not changed since Chapter 5. It still holds exactly two things, the kernel image at `KERNEL_VIRTUAL_BASE` and the physmap at `PHYSMAP_VIRTUAL_BASE`, and nothing has touched the page tables since. We can allocate physical memory all day long, but we cannot put a single new page anywhere in virtual memory.
+The virtual address space, on the other hand, has not changed since Chapter 5. It still holds only two things:
 
-This is the VMM's job, and it is, by a mile, the biggest file in the GatOS memory subsystem (the comment at the top of [`vmm.c`](/src/kernel/memory/vmm.c) literally says "This was hell to write :D"). We are going to build it up slowly: first the why, then the bookkeeping, then the page tables, and only at the very end the init code that turns it on.
+1. The kernel image at `KERNEL_VIRTUAL_BASE`
+2. The physmap at `PHYSMAP_VIRTUAL_BASE`
+
+Nothing has touched the page tables since. We can allocate physical memory all day long, but we cannot put a single new page anywhere in virtual memory.
+
+This is the VMM's job, and it is, by a mile, the biggest file in the GatOS memory subsystem (the comment at the top of [`vmm.c`](/src/kernel/memory/vmm.c) literally says "This was hell to write :D"). We are going to build it up slowly, starting with the why, then the bookkeeping, then the page tables, and only at the very end the init code that turns it on.
+
+Before you read this chapter, I recommend a fresh read of Chapter 2, since a lot of the concepts explained there will be utilized here.
 
 ## What's Wrong With the Physmap?
 
-This is a fair question. We already have every byte of RAM mapped, and getting at any of it is as simple as taking a physical address from the PMM and turning it into a pointer with `PHYSMAP_P2V`. Why would we need yet another subsystem on top of that?
+Hey, that's actually a fair question. We already have every byte of RAM mapped, and getting at any of it is as simple as taking a physical address from the PMM and turning it into a virtual one with `PHYSMAP_P2V`. Why would we need yet another subsystem on top of that?
 
-Because the physmap is a mirror, and a mirror can only show you what's already there, mapping physical address `X` to `PHYSMAP_VIRTUAL_BASE + X`, for every `X`, with the same flags, forever. Everything it can't do falls out of that one sentence:
+Because the physmap is a mirror, and a mirror can only show you what's already there. You only see the mapping of physical address `X` to `PHYSMAP_VIRTUAL_BASE + X`, for every `X`, with the same flags, forever. Everything it can't do (basically anything else) falls out of that one sentence:
 
-* It can't control permissions, since every page in the physmap is writable and kernel-only. There's no way to say "this page is read-only" or "userspace may touch this page" without also saying it about every other page that happens to sit next to it. Of all the combinations of `PAGE_USER` and `PAGE_WRITABLE`, the physmap uses exactly one.
+* It can't control permissions, since every page in the physmap is writable and kernel-only. There's no way to say "this page is read-only" or "userspace may touch this page". Of all the combinations of `PAGE_USER` and `PAGE_WRITABLE`, the physmap uses exactly one. Invigorating, I know.
 * It can't reach device registers. They live at physical addresses too (that's MMIO), but the physmap stops at the end of RAM, plus whatever stretch it took to cover the framebuffer. A timer chip at `0xFED00000` is simply not in there.
-* It can't give a process a private view, even though we picked the higher half design back in Chapter 2 on the promise that every process gets its own lower half. The physmap lives in the higher half and looks the same to everyone, by design.
-* It can't fake memory. Demand paging, which the same chapter also talked about, only gives a page real backing the first time someone touches it, and a mirror of RAM has no concept of "not there yet".
+* It can't give a process a private, isolated view of memory, even though we picked the higher half design back in Chapter 2 on the promise that every process gets **its own** lower half. Keep this in mind, because it's the gist.
+* It can't fake memory. Demand paging, which the same chapter also talked about, only gives a page real backing the first time someone touches it. "Backing" here refers to allocating / setting up the page table responsible for that address' mapping. If that sounds alien, go back to Chapter 2.
 
-Each of those needs someone to write *new* page table entries at runtime, at addresses of our choosing, with flags of our choosing, and to remember what they wrote so they can take it back later. That someone is the VMM.
+Each of those needs someone to write *new* page table entries at runtime if they aren't there to back an arbitrary virtual address, with flags of our choosing, and to remember what they wrote so they can take it back later. 
+
+That someone is the VMM.
 
 >[!NOTE]
-> Textbooks will tell you the VMM's other big job is stitching scattered physical frames into one contiguous virtual range, so a 64 KiB buffer doesn't need 64 KiB of contiguous RAM. GatOS only does that for lazy memory (you'll see it near the end). For everything else, it asks the PMM for one contiguous block and maps that instead.
+> Textbooks will tell you the VMM's other big job is stitching scattered physical frames into one contiguous virtual range, so a 64 KiB buffer doesn't need 64 KiB of contiguous RAM. We briefly talked about this in Chapter 2 as well, mainly as a point to illustrate what paging can be used for. 
 >
-> It's simpler, it lets us use 2 MiB pages, and the buddy allocator from last chapter is good at keeping large blocks around. If fragmentation ever becomes a problem, this is the first thing I'll change.
+>GatOS only does that for lazy memory (you'll see it near the end). For everything else, it asks the PMM for one contiguous block and maps that instead. This isn't exactly optimal, but it's simpler and it works. And if it works... don't fix it.
+>
+> It's simpler because it lets us use 2 MiB huge pages, and the buddy allocator from last chapter is good at keeping large blocks around. If fragmentation ever becomes a problem, this is the first thing that needs changing.
 
 ## The Life of One Allocation
 
-All of that is still pretty abstract. Before any code, let's follow one allocation from start to finish, and keep it as a map for the rest of the chapter.
+All of that is still pretty abstract. Before any code, let's follow one allocation from start to finish, and keep it as an example for the rest of the chapter.
 
 Say a VMM manages the range `[0x400000, 0x410000)`, it has never handed anything out, and someone calls `vmm_alloc` for 4 bytes, writable.
 
-1. The VMM rounds the size up to whole pages, because the page tables only deal in whole pages. 4 bytes become 4 KiB.
+1. The VMM rounds the size up to whole pages, because the page tables only deal in whole pages. 4 bytes therefore become 4 KiB.
 2. It looks for the lowest free spot in its range that fits 4 KiB. Nothing is taken, so that's `0x400000`.
 3. It asks the PMM for a physical page. Let's say the PMM hands back `0x2A3000`.
-4. Virtual `0x400000` has no page tables behind it at all, so the VMM walks down from the PML4. Whenever it hits an empty entry on the way, it fills it with a fresh page from the PMM, used as the next table down. Every table is reached through `PHYSMAP_P2V`, like everything else physical.
+4. Virtual `0x400000` has no page tables behind it at all, so the VMM walks down from the PML4 index, into the PDPD, the PD and the PT. Whenever it hits an empty entry on the way in any of these levels, **it fills it with a fresh page from the PMM**, used as the next table down. Every table is reached through `PHYSMAP_P2V`, like everything else physical.
 5. At the bottom, it writes one PT entry, `0x2A3000 | present | writable`.
 6. Finally, it writes down "`[0x400000, 0x401000)` is taken, writable, and it's my own RAM" somewhere it can find it again.
 
@@ -44,13 +59,15 @@ From that point on, any access to virtual `0x400000` lands on physical `0x2A3000
 Every step on that list is a section of this chapter. Step 6 is the bookkeeping, which is the hardest part to do fast, while step 2 is finding room, and steps 4 and 5 are the page table plumbing. The whole thing glued together is `vmm_alloc`.
 
 >[!NOTE]
-> The VMMs in Linux or Windows do a lot more than this. They evict pages to disk (swap) when RAM runs out, share one physical page between several address spaces until someone writes to it (copy-on-write), and map files straight into memory.
+> The VMMs in Linux or Windows do a lot more than this. They evict pages to disk (swap) when RAM runs out, share one physical page between several address spaces until someone writes to it (copy-on-write), and map files straight into memory (aka executable loading).
 >
 > GatOS does none of those yet. There's no disk driver to swap to, and copy-on-write only matters once processes can clone themselves. Both are on the list of future improvements at the bottom of [`vmm.h`](/src/kernel/memory/vmm.h).
 
 ## Address Spaces
 
-The first thing to pin down is what a VMM *owns*. In GatOS, one VMM instance manages one address space. `vmm_t` describes exactly that:
+The first thing to pin down is what a VMM *owns*. In GatOS, one VMM instance manages one address space.
+
+`vmm_t` describes exactly that:
 
 ```c
 typedef struct {
@@ -61,7 +78,10 @@ typedef struct {
 } vmm_t;
 ```
 
-`pt_root` is the physical address of this address space's PML4. Once it is loaded into `cr3`, the CPU sees the world through this VMM's page tables. We store the physical address because that is what `cr3` expects, and we can always reach the table through the physmap anyway.
+`pt_root` is the physical address of this address space's PML4. **Once it is loaded into `cr3`, the CPU sees the world through this VMM's page tables.** We store the physical address because that is what `cr3` expects, and we can always reach the table through the physmap anyway.
+
+>[!IMPORTANT]
+>You will see this later on as well, but all VMMs contain the higher half mappings, exactly as they have been set up by the kernel, in their page tables (anything between `KERNEL_VIRTUAL_BASE` and `KEND`). This is to ensure that kernel code is always mapped no matter which VMM is currently active. You can change a car's wheels, but you can never drive it without its engine. 
 
 `alloc_base` and `alloc_end` are the window this VMM is allowed to hand out. Anything outside `[alloc_base, alloc_end)` is none of its business. `objects` is the list of everything it has handed out so far (it gets its own section in a minute).
 
@@ -82,7 +102,7 @@ The process window covers the whole lower half, minus the first 4 MiB. That gap 
 
 ## Remembering What We Mapped
 
-This one took me embarrassingly long to appreciate. The page tables already record what is mapped where, so why would the VMM need its own records on top of them?
+This one took me embarrassingly long to appreciate. The page tables already recursively record what is mapped where, so why would the VMM need its own records on top of them?
 
 Try answering these from the page tables alone:
 
@@ -114,7 +134,7 @@ The flags decide how the memory behaves:
 | `VM_FLAG_LAZY` | Don't back it yet. The first touch of each page brings that page in. |
 | `VM_FLAG_DEVICE` | It's device registers. Don't cache it. |
 
-These are deliberately *not* the hardware `PAGE_*` bits. A `vm_object` describes what the memory is for. Later on, a small function turns that into whatever bits the CPU wants. `FOREIGN` and `LAZY` don't even have a hardware equivalent. They only mean something to the VMM.
+These are deliberately *not* the hardware `PAGE_*` bits (like `PAGE_WRITABLE` or `PAGE_USER`). A `vm_object` describes what the memory is *for*. Later on, a small function turns that into whatever bits the CPU wants. `FOREIGN` and `LAZY` don't even have a hardware equivalent. They only mean something to the VMM. It also makes the VMM less dependent on the host architecture. That is not to say the VMM is architecture independent (even walking the page tables down locks it into the target architecture, e.g. the PML4, PDPT, PD and PT in x86_64), but it's still better.
 
 >[!IMPORTANT]
 > Keep in mind the defaults here. A `vm_object` with flags `0` is read-only, not executable, kernel-only, owned and eagerly backed. You have to opt *in* to every permission. We did this on purpose, because forgetting a flag should give you a fault you can debug, never a security hole you can't see.
@@ -171,7 +191,7 @@ static inline vmm_ctx* vmm_get_instance(vmm_t* vmm) {
 
 Keep this trick in mind (pointer to a member, step back by its offset, get the container), because it shows up again in about two sections, as the backbone of the whole tracking structure.
 
-Both structs come from the slab, by the way, from two caches called `vmo_ext` and `vmm_ctx`. The previous chapter warned about this dependency. Let's put numbers on it. A `vmo_ext` is 80 bytes. With the slab's 8 byte allocation header on top, each one takes an 88 byte slot, and after the 64 byte `slab_t` header, 45 of those fit in one page.
+Both structs come from the slab btw, from two caches called `vmo_ext` and `vmm_ctx`. The previous chapter warned about this dependency. Let's put numbers on it. A `vmo_ext` is 80 bytes. With the slab's 8 byte allocation header on top, each one takes an 88 byte slot, and after the 64 byte `slab_t` header, 45 of those fit in one page.
 
 Without the slab, each object would need a page of its own, and every allocation in the kernel would burn an extra 4 KiB just to *remember* itself. With it, the same 45 objects share one page.
 
@@ -385,6 +405,9 @@ static void vma_insert(vmm_ctx* vmm, vmo_ext* obj) {
 
 The tree already knows each node's in-order neighbors (`avl_next`, `avl_prev`), so after inserting into the tree, we just splice the new object in between its two neighbors in the list. No previous neighbor means it's the new head, and `vma_remove` does the reverse. There are two structures, but the tree is the one in charge, while the list just follows along.
 
+>[!TIP]
+>Feel free to marinate on any of these concepts, or Google them if you don't understand them. You can also give this text to an LLM and it can break it all down for you, if you wish. This isn't a test!
+
 ## Finding Room
 
 With the tree in place, we can answer question 3: where does a new allocation go?
@@ -475,6 +498,8 @@ static bool vma_overlaps(vmm_ctx* vmm, uintptr_t start, size_t length) {
 In practice, we ask the same two questions once. Does the object before us reach into our range? Does the object after us start inside it? Two lookups, done.
 
 ## Talking to the Page Tables
+
+Chapter 2 already had several payoffs until now. You learned the theory and it just keeps showing up. Care for one more drink? Chapter 2 says "it's on me".
 
 Everything so far has been bookkeeping, and nothing we have seen writes a single page table entry. Time to fix that.
 
@@ -751,7 +776,7 @@ static inline uint64_t vmm_convert_vm_flags(size_t vm_flags) {
 When it is off, bit 63 counts as a *reserved* bit, making the CPU page fault on any entry that has it set. Hence the `cpu_is_feature_enabled(CF_NX)` check. It reads a bit called `NXE` straight out of `IA32_EFER` (yes, our old friend, the MSR we flipped to enter long mode), and only sets NX if that bit is on.
 
 >[!NOTE]
-> Fun fact! For a long while, GatOS never actually turned NX on. `vmm_kernel_init` (the function that sets `NXE`, we'll see it at the end) asked a different function whether the CPU *supports* NX. That function reads from a table filled in by `cpu_init`, which runs *after* the VMM (Chapter 9). So the answer was always "no", `NXE` stayed off, and every page in the kernel was executable.
+> (Not so) fun fact! For a long while, GatOS never actually turned NX on. `vmm_kernel_init` (the function that sets `NXE`, we'll see it at the end) asked a different function whether the CPU *supports* NX. That function reads from a table filled in by `cpu_init`, which runs *after* the VMM (Chapter 9). So the answer was always "no", `NXE` stayed off, and every page in the kernel was executable.
 >
 > Nothing crashed, and since the test kernel happened to call `cpu_init` first, the tests passed with flying colors too. The fix was asking the CPU directly. The test kernel now boots in the same order as the real one, too.
 
@@ -810,7 +835,9 @@ static vmm_status_t place(vmm_ctx* vmm, uintptr_t base, size_t length, size_t fl
 * `map_run` maps it, with 2 MiB pages allowed for owned memory only. Device ranges can be tiny and oddly placed. They get the slow, safe 4 KiB path.
 * Only once everything worked does the object go into the tree. If something failed halfway, nobody else can ever see a record for memory that isn't there.
 
-There's a nice interaction with the buddy allocator hiding in here. `pmm_alloc_exact` allocates a full power-of-two block and only then trims the tail. Buddy blocks are aligned to their own size (the XOR trick relies on it), so any request of 2 MiB or more comes back from a block that's at least 2 MiB aligned. The physical side of `map_run`'s huge page check is basically free. The virtual side is `vmm_alloc`'s job:
+There's a nice interaction with the buddy allocator hiding in here. 
+
+`pmm_alloc_exact` allocates a full power-of-two block and only then trims the tail. Buddy blocks are aligned to their own size (the XOR trick relies on it), so any request of 2 MiB or more comes back from a block that's at least 2 MiB aligned. The physical side of `map_run`'s huge page check is basically free. The virtual side is `vmm_alloc`'s job:
 
 ```c
 vmm_status_t vmm_alloc(vmm_t* vmm_pub, size_t length, size_t flags, void* arg, void** out_addr) {
@@ -936,7 +963,7 @@ Since we've now seen every flag in action, here's who actually asks for what, st
 
 Next is `VM_FLAG_LAZY`. Demand paging means pages only get real memory the first time they're touched, and `VM_FLAG_LAZY` is GatOS's version of it.
 
-Thread stacks are the poster child for this. In GatOS, every user thread gets a 64 KiB stack (`USER_STACK_SIZE`). Most threads will never use more than a page or two of it. Backed eagerly, every thread would cost 64 KiB of RAM. Backed lazily, a stack only costs what the thread actually touches.
+Thread stacks are the poster child for this. In GatOS, every user thread will get a 64 KiB stack (`USER_STACK_SIZE`). Most threads will never use more than a page or two of it. Backed eagerly, every thread would cost 64 KiB of RAM. Backed lazily, a stack only costs what the thread actually touches.
 
 We already saw how a lazy object starts out: `place` creates the record and stops there, with no memory and no page table entries behind it. The interesting part is what happens when someone touches it.
 
@@ -1018,7 +1045,13 @@ The last case is a race we can survive. If two threads touch the same lazy page 
 
 ## Resizing and Protecting
 
-Two smaller operations round out the API. Neither is very exciting, but each has one gotcha.
+We are nearing the end of the boss fight, but I understand this has been a lot so far. Maybe it's time to take a moment to heal. Here's a joke to lighten up the mood:
+
+> A plateau is the highest form of flattery.
+
+It might take a moment or two to land, so give yourself some time.
+
+If you're facepalming right about now, it means the break is over. Let's get back into it. Here are two smaller operations round out the API. Neither is very exciting, but each has one gotcha.
 
 `vmm_resize` grows or shrinks an object in place. Growing checks that the new end doesn't run into the next object (`avl_next` again), then backs and maps the new part. A lazy object just gets a bigger `length`, nothing else, while shrinking releases the tail. The gotcha is 2 MiB pages. If the new end falls in the middle of one, we'd have to split it into 512 small pages first, and GatOS simply refuses instead:
 
@@ -1042,7 +1075,9 @@ The gotcha is the TLB, again. Making a page read-only in memory means nothing wh
 
 ## One Address Space Per Process
 
-Up to now, we've mostly talked about the kernel VMM. But the whole point of `vmm_t` having its own `pt_root` was that there can be more than one. Processes are Chapter 14's job. For now, we only need what the VMM gives them: a fresh address space, a way to switch into it, and a clean way to destroy it.
+Up to now, we've mostly talked about the kernel VMM. **But the whole point of `vmm_t` having its own `pt_root` was that there can be more than one.** 
+
+Processes are Chapter 14's job. For now, we only need what the VMM gives them: a fresh address space, a way to switch into it, and a clean way to destroy it.
 
 ```c
 vmm_t* vmm_create(uintptr_t alloc_base, uintptr_t alloc_end) {
@@ -1090,6 +1125,9 @@ for (size_t i = 256; i < PAGE_ENTRIES; ++i) {
 The upper half of a PML4 (entries 256 to 511) is the upper half of the address space, and we copy those 256 entries from the kernel's PML4 into the new one. Now this process sees the kernel image, the physmap and the rest of the higher half where the kernel expects them.
 
 When it makes a syscall or takes an interrupt, the kernel code is right there, at the same addresses, with no switching needed. The lower half (entries 0 to 255) stays empty, ready for this process alone.
+
+>[!NOTE]
+> I told ya that the kernel's mappings will get copied into other VMMs' page tables too.
 
 Notice what got copied, though: the PML4 *entries*, which are pointers to PDPTs, and not the PDPTs themselves. Every process's PML4 points at the very same PDPTs the kernel uses:
 
@@ -1287,6 +1325,12 @@ Each step enables the next:
 
 For the first time since Chapter 5, the kernel can put memory anywhere it wants. It can map a device's registers, uncached, at whatever address the hardware lives at, and it can hand out memory that's read-only, or not executable, or only exists once someone touches it. And it can build a whole new address space, with the kernel already inside it.
 
-What it still can't do is the boring stuff. The VMM still hands out a whole page for a 40 byte request. Next chapter fixes that with the kernel heap, which carves VMM pages into whatever sizes you ask for.
+You might think this is the end now, since we can just use the VMM to allocate normally. You'd be wrong.
 
-Before the heap, though, the CPU wants a few things from us now that we can allocate memory. It needs a proper GDT built in C, plus the TSS with those IST stacks we kept dodging, and then there's `cpu_init`, the one that was supposed to come before the VMM all along. All of that is Chapter 9.
+We still can't do the boring stuff. The VMM still hands out a whole page for a 40 byte request. Next chapter fixes that with the kernel **heap**, which carves VMM pages into whatever sizes you ask for.
+
+Before the heap, though, we have a few payments due. The CPU wants a few things from us now that we can allocate memory, and we've had them in our backlog for a while. It needs a proper GDT built in C, plus the TSS with those IST stacks we kept dodging, and then there's `cpu_init`, the one that was supposed to come before the VMM all along. All of that is Chapter 9.
+
+I apologize in retrospect if this chapter felt more like a tutoring session than the rest. Such is the nature of "boss" chapters. The good news is that if you understood everything here, even if it's 70% of it, you're golden. It won't ever get any harder than this. This is the pinnacle.
+
+As someone who adores programming for "the love of the game", I consider this chapter to be my best work. I hope you can see it reflected in the prose. And I owe a huge thank you to all the readers who made it this far! More to come soon!

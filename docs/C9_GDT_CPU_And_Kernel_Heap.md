@@ -1,10 +1,14 @@
 # Chapter 9: The GDT, the CPU and the Kernel Heap
 
-You beat the VMM, so take a breather. This chapter is a much gentler ride, and I promise there's not a single tree in it.
+Hey, you. Yes, you. Take a breather. No, seriously, do it. Take a deep breath. You've been through a lot so far, and very few people even commit this much time to something this complex. So, you deserve it. Take a moment for yourself.
 
-I have also left a little trail of promises over the last few chapters. The TSS was always "coming later" whenever the IST came up, `cpu_init` was supposed to run before the VMM and quietly never did, and a 4 byte allocation still eats a whole page. None of these is as big as the VMM, but all three need memory to work with, and until the VMM was online, we had none to give them.
+Done? Good. Now then. The VMM is behind us, and it's time to move on.
 
-This chapter pays all three back, in the order `kernel_bootstrap()` runs them, right after `vmm_kernel_init`:
+This chapter is a much gentler ride, and I promise there's not a single tree in it.
+
+GatOS can allocate memory now, but it still has three rough edges. The GDT is the bare-bones one from Chapter 3, with no TSS, so the kernel has no safe stack to fall back on when something goes badly wrong. Nobody has properly asked the CPU what it can do, so every feature check so far has been a one-off `cpuid` buried wherever the answer happened to be needed. And a 4 byte allocation still eats a whole page. None of these is as big as the VMM. Two of them need memory to work with, which we only just got, and the third has to wait for the first (you'll see why).
+
+This chapter smooths out all three, in the order `kernel_bootstrap()` runs them, right after `vmm_kernel_init`:
 
 1. We rebuild the GDT. The one from Chapter 3 was the bare minimum needed to get into long mode, with no segments for ring 3 and no TSS, and the TSS needs real memory for its stacks.
 2. `cpu_init` asks the CPU what it can do, turns on a few protections, and sets up a small per-CPU data area through the `GS` register.
@@ -25,13 +29,16 @@ gdt64_code_segment = . - gdt64
 
 A null descriptor and a single code segment were all long mode needed, to the point where we set every data segment register to `0` and called it a day. In ring 0, long mode is perfectly happy with that.
 
-Now think about what is coming. The GDT is where privilege levels live, since every segment has a DPL and ring 3 code needs ring 3 segments. A user program has to run with a `CS` whose descriptor says "ring 3", and its stack segment has to say the same.
+Now think about what is coming. The GDT is where privilege levels live, since every segment has a DPL and ring 3 code needs ring 3 segments. A user program has to run with a `CS` (reminder: Code Segment) whose descriptor says "ring 3", and its stack segment has to say the same.
 
-Our GDT has no such descriptors. The day we try to drop into userspace with this table, the CPU will look for a ring 3 code segment, fail to find one, and throw a General Protection fault right in our face.
+Our GDT has no such descriptors. The day we try to drop into userspace with this table, the CPU will look for a ring 3 code segment, fail to find one, and throw a General Protection fault right in our face. That's vector 13, `#GP`, the CPU's catch-all for "you broke one of my rules". It's the exception you'll see most often in this chapter, since nearly every rule here is enforced with one.
 
 Then there is the TSS, which we have been dodging for a while now. It needs a GDT entry of its own, and the boot GDT has no room for one. Worse, that entry has to hold the TSS's *address*, a 64-bit higher half pointer we can only know once the kernel is running. Writing that into `.rodata` by hand, in 32-bit assembly, is simply not happening.
 
-Therefore, the GDT moves to C, in [`gdt.c`](/src/arch/x86_64/cpu/gdt.c), where we can build it properly.
+>[!NOTE]
+>We will talk about what the TSS is and why we need it in a moment.
+
+Therefore, the GDT moves to C, in [`gdt.c`](/src/arch/x86_64/cpu/gdt.c), where we can build it properly and without battling assembly.
 
 ## The New Layout
 
@@ -46,15 +53,19 @@ The new table looks like this:
 | 4 | `0x23` (`USER_CS`) | User code | 3 |
 | 5, 6 | `0x28` (`TSS_SEL`) | TSS | 0 |
 
-We saw the selector format back in Chapter 2. The index sits in bits 3 and up, with the requested privilege level (RPL) in the bottom two bits, so a selector is essentially `index * 8` plus the RPL. Kernel code at index 1 is `1 * 8 = 0x08`.
+Ah yes. Do you know where we have seen this selector format before? Any guesses? Where could it possibly be written? Maybe in that theoretical chapter I keep hearing about.
+
+Here's a hint: It's *that* chapter. Yes, the one that keeps showing up 7 chapters later. Do the subtraction. Or the addition. Come on, I believe in you.
+
+Aaaaand yes. Yes, you got it. We saw the selector format back in Chapter 2. The index sits in bits 3 and up, with the requested privilege level (RPL) in the bottom two bits, so a selector is essentially `index * 8` plus the RPL. Kernel code at index 1 is `1 * 8 = 0x08`.
 
 User data at index 3 is `3 * 8 = 0x18`, and because it is meant to be used from ring 3, we add an RPL of `3` to get `0x1B`. User code works the same way, giving `4 * 8 + 3 = 0x23`.
 
 Two things about this table look odd at first.
 
-The first is that user data comes before user code. Most tutorials put code first, but GatOS cannot, because of the `syscall` instruction we will set up in Chapter 11. When a program returns from a syscall, the CPU does not read selectors from anywhere sensible.
+The first is that user data comes before user code. Most tutorials put code first, but GatOS cannot, because of the `syscall` instruction we will set up in Chapter 11. A syscall is how a user program asks the kernel to do something for it (open a file, print a line, and so on). The `syscall` instruction jumps into the kernel, and its partner `sysret` jumps back out. We'll see a lot more of it later in this chapter. When a program returns from a syscall, the CPU does not read selectors from anywhere sensible.
 
-It takes one base value from a register and *computes* them, with user data at base + 8 and user code at base + 16. That arithmetic only works if data sits right before code. This is the order. It is not up for discussion.
+It takes one base value from an MSR called `STAR` (another one of those model specific registers, like `IA32_EFER` from Chapter 3) and *computes* them, with user data at base + 8 and user code at base + 16. That arithmetic only works if data sits right before code. This is the order. It is not up for discussion.
 
 The way *in* plays the same game with a second base value, putting kernel code at base and kernel data at base + 8. That one happens to match the order everybody uses anyway, leaving the way out as the only reason the user pair has to flip.
 
@@ -109,7 +120,22 @@ The other three segments are variations on the same theme. Kernel data drops `GD
 
 ## The TSS
 
-Back when we built the IDT, we dropped the task gate, because long mode does not do hardware task switching anymore. The TSS, or Task State Segment, comes from that same old machinery. In 32-bit mode, it held a whole saved task, with every register and every segment. In long mode, almost all of that is gone. What is left is a small table of **stack pointers**:
+We have two stack problems on our hands, and only one of them is new.
+
+The old one is the double fault. Back in Chapter 6, we said its handler needs a known good stack of its own, because the stack it would normally run on might be the very thing that broke. We never gave it one. Oopsies.
+
+The new one shows up the moment userspace exists. Consider a simple scenario, to illustrate. A user program is running in ring 3, on its own stack somewhere in the lower half, when a timer interrupt fires. The CPU is about to push the interrupt frame (`ss`, `rsp`, `rflags`, `cs`, `rip`) and jump into the kernel.
+
+The question is this: Where does that frame go? 
+
+Pushing it onto the user's stack would be a terrible idea, for two reasons:
+
+* The program controls `rsp`. If it pointed it at a kernel address, the CPU would write the frame straight over kernel memory. It could also point it at nothing at all, and now we would fault while delivering an interrupt.
+* Even with a perfectly good user stack, the kernel would then run its interrupt handler on memory the program can read. Every register the handler saves would be sitting there for the program to inspect after we return.
+
+At the worst possible moment, the CPU needs a stack pointer it can trust, picked by the kernel ahead of time, and stored somewhere the CPU can find on its own, without help from any register or from the stack. That somewhere is the **TSS**, or Task State Segment.
+
+It comes from the same old machinery as the task gate we dropped when we built the IDT, back when x86 did task switching in hardware. In 32-bit mode, the TSS held a whole saved task, with every register and every segment. In long mode, almost all of that is gone, and what is left is pretty much exactly what we need, a small table of **stack pointers**:
 
 ```c
 typedef struct {
@@ -127,18 +153,11 @@ typedef struct {
 
 The whole thing is 104 bytes. Let's go through what the CPU uses each part for.
 
-The field that matters most is `rsp0`. Consider a simple scenario. A user program is running in ring 3, on its own stack somewhere in the lower half, when a timer interrupt fires. The CPU is about to push the interrupt frame (`ss`, `rsp`, `rflags`, `cs`, `rip`) and jump into the kernel.
-
-The question is where that frame should go. Pushing it onto the user's stack would be a terrible idea, for two reasons:
-
-* The program controls `rsp`. If it pointed it at a kernel address, the CPU would write the frame straight over kernel memory. It could also point it at nothing at all, and now we would fault while delivering an interrupt.
-* Even with a perfectly good user stack, the kernel would then run its interrupt handler on memory the program can read. Every register the handler saves would be sitting there for the program to inspect after we return.
-
-The CPU therefore does something else. Whenever an interrupt takes it from ring 3 to ring 0, it first loads `rsp` from `rsp0` in the TSS, and pushes the frame there instead, onto a stack the kernel picked, in kernel memory. (`rsp1` and `rsp2` are the same thing for rings 1 and 2, which nobody uses.)
+The field that matters most is `rsp0`, which solves the user program problem. Whenever an interrupt takes the CPU from ring 3 to ring 0, it first loads `rsp` from `rsp0`, and pushes the frame there instead, onto a stack the kernel picked, in kernel memory. (`rsp1` and `rsp2` are the same thing for rings 1 and 2, which nobody uses.)
 
 Interrupts that arrive while we are *already* in ring 0 do not switch stacks at all, and simply push onto whatever kernel stack we happen to be on, as they always have.
 
-Next comes `ist`, the IST we kept promising back when we built the IDT. It holds seven more stack pointers, `ist[0]` to `ist[6]`. An IDT entry with IST index `n` makes the CPU switch to `ist[n - 1]` *every* time that vector fires, no matter which ring it came from. This is the "known good stack" the double fault needed: even if the kernel stack is completely blown, the CPU has somewhere safe to push the frame.
+Next comes `ist`, which solves the double fault problem. It's the IST we kept promising back when we built the IDT. It holds seven more stack pointers, `ist[0]` to `ist[6]`. An IDT entry with IST index `n` makes the CPU switch to `ist[n - 1]` *every* time that vector fires, no matter which ring it came from. This is the "known good stack" the double fault needed: even if the kernel stack is completely blown, the CPU has somewhere safe to push the frame.
 
 It also explains why every IST index in the IDT had to stay at `0` until now. The IDT only holds the index, while the stacks themselves live here. Until this struct existed, an IST index pointed at nothing.
 
@@ -163,7 +182,7 @@ static void gdt_set_tss(int index, uint64_t base, uint32_t limit) {
 
 The access byte `0x89` means present (`0x80`), DPL 0, and type `9`, which the CPU reads as "available 64-bit TSS". Keep in mind that `GDT_SYSTEM` is *not* set here. A TSS is a *system* descriptor, a different kind of entry from code and data segments, and that bit is how the CPU tells the two kinds apart. The limit is `sizeof(tss_t) - 1`, or 103.
 
-This is also why `GDT_ENTRIES` is 7 and not 6.
+This is also why `GDT_ENTRIES`, the size of the table in [`gdt.h`](/src/arch/x86_64/cpu/gdt.h), is 7 and not 6.
 
 ### Stacks for the TSS
 
@@ -247,7 +266,7 @@ __asm__ volatile("ltr %%ax" :: "a"((uint16_t)TSS_SEL));
 
 `CS` cannot, since there is no `mov cs, ...` on x86. The only way to change `CS` is to jump somewhere *with* a new segment, using a "far" jump, call or return. During boot, the far jump into 64-bit code did this for us.
 
-Here, the easiest trick is a far *return*. `retfq` pops two values off the stack, a return address into `rip` and a selector into `cs`. We push `KERNEL_CS`, push the address of the very next instruction (label `1:`), and "return" to it. Execution carries on exactly one line down, now with the new `CS` loaded.
+Here, the easiest trick is a far *return*. `retfq` pops two values off the stack, a return address into `rip` and a selector into `cs`. We push `KERNEL_CS`, push the address of the very next instruction (label `1:`, which `1f` refers to, as in "the nearest label `1` going *forward*"), and "return" to it. Execution carries on exactly one line down, now with the new `CS` loaded.
 
 Finally, `ltr` (load task register) points the CPU at the TSS by its selector, `0x28`. From now on, every ring 3 to ring 0 interrupt switches to `rsp0`.
 
@@ -263,7 +282,9 @@ if (tss.ist[1]) idt_set_ist(INT_PAGE_FAULT, 2);
 
 Index `1` is `ist[0]`, and index `2` is `ist[1]`. If either stack failed to allocate, its vector simply stays on the current stack, as before, since a missing safety net is better than one pointing at address `0`.
 
-Here is a question worth sitting with. If IST stacks are so safe, why not put *every* exception on one?
+We are sorry to interrupt this lesson, but it's triiiiivia time! For today's show, the question is: 
+
+>If IST stacks are so safe, why not put *every* exception on one?
 
 The answer is that an IST stack has no idea whether it is already in use. Every time its vector fires, the CPU loads `rsp` from `ist[n]`, the very top of that stack, without asking any questions. Compare that with `rsp0`, which is only used when coming *in* from ring 3. An interrupt that arrives while the kernel is already running just pushes below whatever is on the current stack, like any nested function call. Nothing gets lost.
 
@@ -280,7 +301,19 @@ For the page fault, it is the reason `vmm_handle_fault` only ever touches the PM
 
 ## Asking Questions with CPUID
 
-We have used `cpuid` three times so far (in the long mode checks, for the PAT, and for NX) without ever properly sitting down with it. It is the CPU's self-description instruction. We put a "leaf" number in `EAX` (and sometimes a sub-leaf in `ECX`), run `cpuid`, and `EAX`, `EBX`, `ECX` and `EDX` come back filled with answers. Which answers we get depends entirely on the leaf.
+Back in Chapter 0, I said the CPU architecture matters a lot. Turns out it matters even *within* x86_64. Two CPUs that both happily run GatOS can still disagree on almost everything else. One has AVX and the other doesn't. One has SMEP and SMAP, the other has never heard of them. One can sleep in a deep power saving state, the other only knows `hlt`. Run an instruction the CPU doesn't have, and you get an invalid opcode exception (`#UD`), which in the kernel means a panic.
+
+So far, we have dealt with this one feature at a time. We have used `cpuid` three times (in the long mode checks, for the PAT, and for NX), and every time it was a little one-off check, buried in whatever code needed the answer. That was fine for three questions, but the rest of *this chapter alone* asks four more (AVX, SMEP, SMAP, and how deep the CPU can sleep), and later on, the dashboard (Chapter 14) wants the CPU's name and core count, while the power readings in Chapter 15 need to know who made it.
+
+So `cpu_init` asks everything once, at boot, and writes the answers down in one place, for everyone to read.
+
+Time to properly sit down with `cpuid`, then. It is the CPU's self-description instruction, and it answers by filling four registers: `EAX`, `EBX`, `ECX` and `EDX`. That's 16 bytes per answer.
+
+Here's the problem. The CPU has *way* more than 16 bytes to say about itself. It wants to yap while sipping on its yappuccino. It talks about who made it, what it's called, a few hundred feature bits, how many cores it has, how its caches are laid out, and so on. It can't all come back at once.
+
+So the answers are split into numbered chunks, and you pick which one you want by putting its number in `EAX` before running `cpuid`. Intel calls these chunks **leaves**. Leaf `0` is "who made you?", leaf `1` is "what can you do?", and so on.
+
+Some leaves have more to say than even one chunk can hold. Those split once more, into **sub-leaves**, picked with `ECX`. Leaf `0xB` (topology), for example, has one sub-leaf per level, threads first, then cores, and we'll meet it in a bit. Leaves that don't split simply ignore `ECX`.
 
 `cpu_init` in [`cpu.c`](/src/arch/x86_64/cpu/cpu.c) walks through a handful of them:
 
@@ -304,11 +337,13 @@ cpuid(0, 0, &a, &b, &c, &d);
 *((uint32_t*)&cpuinfo.vendor[8]) = c;
 ```
 
+Two rows in that table need a word. **Family, model and stepping** are the CPU's version number, from coarse to fine: the family is the broad generation, the model is a specific design within it, and the stepping is the revision of that design. And **logical processors** are what the OS sees as separate CPUs. A physical core can run two instruction streams at once (Intel calls this Hyper-Threading), and each of those counts as a logical processor. These are *hardware* threads, by the way, not the software threads we'll build in Chapter 14. Same word, completely different thing.
+
 On Intel, `EBX` holds `"Genu"`, `EDX` holds `"ineI"` and `ECX` holds `"ntel"`. Stitching them together in B, D, C order gives `"GenuineIntel"`, and on AMD, the same order spells `"AuthenticAMD"`. As for why that order, nobody knows. Every OS in the world has the same three lines in it anyway.
 
 `EAX` from leaf `0` is the highest basic leaf this CPU supports. Anything above it returns garbage, which is why `cpu_init` remembers it (`max_basic`) and checks it before touching leaf `7` or `0xB`. The extended leaves (`0x8000xxxx`) work the same way, with their own maximum in leaf `0x80000000`. The long mode test in our boot assembly did the same check.
 
-### Has It versus Is It On
+### "Has It" versus "Is It On"
 
 All the feature bits `cpu_init` finds go into a single 64-bit mask in `cpuinfo`:
 
@@ -336,7 +371,7 @@ The difference between the first and the last question caused the NX bug in Chap
 
 ## What `cpu_init` Turns On
 
-Once the inventory is done, `cpu_init` switches a few things on:
+Once the inventory is done, `cpu_init` switches a few things on by default:
 
 ```c
 // SSE is enabled at boot time (it's a requirement for GatOS to work)
@@ -362,9 +397,11 @@ if (cpu_has_feature(CF_SMAP)) {
 
 **AVX** is SSE's bigger sibling, with 256-bit `ymm` registers instead of 128-bit `xmm` ones. Bigger registers mean more state for the OS to save and restore whenever it switches between programs. Because of that, the CPU will not run a single AVX instruction until the OS explicitly says "I know about these".
 
-That promise takes two steps. First, we set `CR4.OSXSAVE` (bit 18), which unlocks a special register called `XCR0`. Then, we set the bits in `XCR0` for each register set the OS promises to handle: x87, SSE and AVX. Keeping that promise takes more than two bits, as we will see right after SMEP and SMAP.
+Hold on, though. Didn't Chapter 1 ban the kernel from floating point altogether? It did, and that doesn't change. AVX isn't for the kernel. It's for the programs we will eventually run on top of it. If the OS never makes that promise, the very first AVX instruction in a user program is an invalid opcode, and the program dies for something that isn't its fault.
 
-**SMEP and SMAP** are the interesting ones. Both revolve around the `PAGE_USER` bit, and both protect the kernel from *itself*.
+That promise takes two steps. First, we set `CR4.OSXSAVE` (bit 18), which unlocks a special register called `XCR0`. Then, we set the bits in `XCR0` for each register set the OS promises to handle: x87, SSE and AVX. x87 is the original floating point unit, dating back to the 8087, a separate math chip you could plug in next to the CPU in the 80s. It's been built into the CPU for decades, but its registers are still their own set, separate from SSE's. Keeping that promise takes more than two bits, as we will see right after SMEP and SMAP.
+
+**SMEP and SMAP** are the cream of the crop. Both revolve around the `PAGE_USER` bit, and both protect the kernel from *itself*.
 
 To see why that matters, consider how a kernel bug turns into an exploit. Say there is a corrupted function pointer in the kernel, pointing wherever an attacker wants, where the classic trick is to point it at a page in their own user program, full of their own code.
 
@@ -387,7 +424,7 @@ static inline void smap_deny(void) {
 }
 ```
 
-The kernel opens the hatch only for the few instructions that copy to or from user memory, after checking the buffer with `vmm_check_buffer`, and closes it again right after. Every other user memory access from the kernel is a bug, and with SMAP on, it becomes a page fault instead of a silent read. We will see the copy helpers when we build syscalls in Chapter 11.
+The kernel opens the hatch only for the few instructions that copy to or from user memory, after checking the buffer with `vmm_check_buffer` (that's the "which object *contains* this address?" question from Chapter 8, asked for every page of the buffer), and closes it again right after. Every other user memory access from the kernel is a bug, and with SMAP on, it becomes a page fault instead of a silent read. We will see the copy helpers when we build syscalls in Chapter 11.
 
 Of course, if a single flag switches SMAP off, a user program could try to set that flag itself. It can. In ring 3, `AC` is the "alignment check" flag, and any program is allowed to set it with `popf`. A program that sets it and then makes a syscall would have the entire syscall run with SMAP switched off. SMAP exists to stop that trick.
 
@@ -411,7 +448,7 @@ And yes, both of these were missing until I sat down to explain SMAP. The syscal
 
 ## Keeping the AVX Promise
 
-Back in Chapter 1, we banned kernel code from touching the floating point registers, because they belong to whatever program the kernel interrupted. That rule stops the kernel from *corrupting* them.
+Back in Chapter 1 (yes, calling back to C1 again, it's a crazy world), we banned kernel code from touching the floating point registers, because they belong to whatever program the kernel interrupted. That rule stops the kernel from *corrupting* them.
 
 Once there is more than one program, though, something also has to *swap* them, saving program A's registers when it stops running and loading program B's when it starts. That is the scheduler's job. We will build it in Chapter 14. What matters here is the instruction it uses to do the swapping.
 
@@ -500,7 +537,9 @@ write_msr(MSR_GS_BASE, (uint64_t)&cpu_local);
 write_msr(MSR_KERNEL_GS_BASE, 0);
 ```
 
-To see why it is needed, we have to jump ahead a little, to Chapter 11. A syscall is a user program asking the kernel to do something for it, using the `syscall` instruction, which is faster than an interrupt, and part of how it gets faster is by doing *less*.
+To see why it is needed, we have to jump ahead a little, to Chapter 11. We even do time travel in the GatOS docs. You saw it here first.
+
+Remember syscalls from the GDT layout? The `syscall` instruction is faster than an interrupt, and part of how it gets faster is by doing *less*.
 
 In particular, it does **not** switch stacks: interrupts use `rsp0`, but `syscall` ignores it. The first instruction of the kernel's syscall handler runs in ring 0, with `rsp` still pointing at the user's stack.
 
@@ -525,7 +564,7 @@ typedef struct {
 
 It is `packed` because the assembly above has the offsets `0` and `8` hardcoded. The struct had better agree with it.
 
-There is one complication. A user program may want `GS` for itself (C libraries often use it, or its twin `FS`, for thread-local storage). There are therefore two GS bases, both in MSRs. `MSR_GS_BASE` is the active one, while `MSR_KERNEL_GS_BASE` is a spare, and the `swapgs` instruction swaps the two, giving us two states:
+There is one, uh, *tiny*... complication. A user program may want `GS` for itself. C libraries often use it, or its twin `FS`, for thread-local storage: variables that look global, but where every thread gets its own copy (`errno` is the classic one). It's the same trick we're pulling here, just in ring 3. There are therefore two GS bases, both in MSRs. `MSR_GS_BASE` is the active one, while `MSR_KERNEL_GS_BASE` is a spare, and the `swapgs` instruction swaps the two, giving us two states:
 
 | | `MSR_GS_BASE` (active) | `MSR_KERNEL_GS_BASE` (spare) |
 | --- | --- | --- |
@@ -541,9 +580,11 @@ Every entry into the kernel from ring 3 does a `swapgs`, and every exit back to 
 
 `cpu_init` ends with `cpu_idle_init`, and it deserves a quick mention. When there is nothing to do, the CPU should sleep instead of spinning. `hlt` sleeps until the next interrupt. Most modern CPUs also have `monitor` and `mwait`, which can sleep *deeper* (in lower power states, called C-states) and can also wake up when a specific memory address gets written, on top of interrupts.
 
-`cpu_idle_init` checks for `mwait` in CPUID leaf 1, then picks the deepest C-state leaf 5 says is available. `cpu_idle_on` uses it, or falls back to `hlt` on CPUs that lack it. The idle thread is its main customer, and the next chapter adds one important condition to it.
+`cpu_idle_init` checks for `mwait` in CPUID leaf 1, then picks the deepest C-state leaf 5 says is available. `cpu_idle_on` uses it, or falls back to `hlt` on CPUs that lack it. The idle thread (the thread the scheduler runs when nothing else wants the CPU, Chapter 14) is its main customer, and the next chapter adds one important condition to it.
 
-## Why Another Allocator?
+## You like hippies, I like heaps
+
+I am truly a jokester of all time. Seriously though, why do we even need a heap? Why one more allocator to handle it?
 
 Let's count what we have so far. The PMM hands out pages. The VMM hands out pages too, wherever we want them and with whatever flags we ask for. The slab hands out small objects, but only of sizes we registered up front, and only 16 kinds of them (`SLAB_MAX_CACHES`).
 
@@ -551,9 +592,17 @@ Now try to allocate a string whose length you only know at runtime. Or an array 
 
 What we want is the thing every C programmer already knows, `malloc(n)` for any `n`. That is the heap, the last layer of the memory subsystem. In the kernel, it is called `kmalloc`. It lives in [`heap.c`](/src/kernel/memory/heap.c).
 
+Before building one, let's see what `kmalloc` and `kfree` actually ask of us, the same way we did for the VMM's records:
+
+1. `kmalloc(n)`: where is a free piece of at least `n` bytes?
+2. `kfree(p)`: how big is the thing at `p`? Notice that `kfree` doesn't take a size. C's `free` never did, and nobody wants to carry the size of every allocation around just to give it back. So the heap has to remember it.
+3. Also `kfree(p)`: are the pieces right next to `p` free too? If they are, they should become one piece again. Otherwise, free memory crumbles into bits too small for anyone to use, the exact problem the buddy allocator's coalescing solved for physical memory.
+
+Can't we just reuse one of the allocators we already have? The buddy allocator answers all three questions beautifully, but only in powers of two. Ask it for 5 KiB and you get 8 KiB, as we saw in Chapter 7. The slab answers them too, but only for the fixed sizes we registered up front. We need any size, with barely any rounding, and neighbors that still merge cheaply.
+
 ## Boundary Tags
 
-The idea is a classic, from the first volume of Donald Knuth's *The Art of Computer Programming*, back in 1968:
+The idea that does all of that is a classic, from the first volume of Donald Knuth's *The Art of Computer Programming*, back in 1968:
 
 1. Ask the VMM for a big chunk of memory. GatOS calls that chunk an **arena**.
 2. Treat the whole arena as one big free **block**.
@@ -590,7 +639,7 @@ typedef struct {
 
 **What's happening here:**
 
-* `size` is the usable part of the block (what the caller gets). `total_size` is the whole block, header and footer included. You will see both all over the code, and mixing them up is the classic heap bug.
+* `size` is the usable part of the block (what the caller gets). This is the answer to question 2. `total_size` is the whole block, header and footer included. You will see both all over the code, and mixing them up is the classic heap bug.
 * `magic` says whether the block is in use (`0xABADCAFE`) or free (`0xA110CA7E`). The footer repeats it.
 * The red zones (`0x8BADF00D`) are the same idea as in the slab and the VMM. A write that runs off the end of one block smashes the next block's red zone, where we notice it.
 * `next_free` and `prev_free` link free blocks into lists. Only free blocks use them.
@@ -605,7 +654,7 @@ This means `kmalloc(1)` costs 128 bytes. That is a lot of overhead for a single 
 
 ### Walking Between Blocks
 
-This is the part that makes boundary tags clever. Blocks do not need a list to find their neighbors, because their sizes are enough.
+This is the part that makes boundary tags clever, and it's how we answer question 3. Blocks do not need a list to find their neighbors, because their sizes are enough.
 
 Going *forward* is easy, since the next block starts right where this one ends:
 
@@ -646,6 +695,8 @@ Both directions are `O(1)`. This matters because freeing has to look at both nei
 
 ## Arenas
 
+Why chunks, and not one big region we grow forever? Because we have no idea how big the heap will get, and because a chunk can be handed back to the VMM once everything in it has been freed (we'll see when in a bit). With one giant region, memory freed in the middle of it could never go back.
+
 An arena is one chunk of memory from the VMM, with a small struct describing it:
 
 ```c
@@ -682,7 +733,7 @@ The header goes at the very start of the arena and the footer at the very end. T
 
 ## Finding a Free Block
 
-When `kmalloc` is called, we need a free block that is big enough. The naive way is to keep one list of all free blocks and scan it from the front until something fits. That costs `O(n)` in the number of free blocks. A busy heap has plenty of them.
+That leaves question 1. When `kmalloc` is called, we need a free block that is big enough. The naive way is to keep one list of all free blocks and scan it from the front until something fits. That costs `O(n)` in the number of free blocks. A busy heap has plenty of them.
 
 GatOS keeps 16 lists instead, called **bins**, and each one only holds free blocks of a certain size range:
 
@@ -850,7 +901,7 @@ Let's trace it. Three `kmalloc(100)`s in a row on our arena give us `A`, `B` and
 Three frees, and we are back to exactly the block `arena_add` made. That invariant, "no two free blocks are ever next to each other", is what keeps the heap from crumbling.
 
 >[!NOTE]
-> Fun fact! That invariant had a hole, and I found it while writing this section. `krealloc` can *shrink* a block in place, by splitting off its tail as a new free block. That tail can land right before a block that is already free, and `split_block` never merged the two. Two free neighbors would then sit side by side, and since the arena never looked completely free, it could never be returned to the VMM.
+> (Yet another not so) fun fact! That invariant had a hole, and I found it while writing this section. `krealloc` can *shrink* a block in place, by splitting off its tail as a new free block. That tail can land right before a block that is already free, and `split_block` never merged the two. Two free neighbors would then sit side by side, and since the arena never looked completely free, it could never be returned to the VMM.
 >
 > The fix is one call. When a used block gets split, the new free tail goes through `coalesce_blocks` too. There is now a test for it as well. It shrinks the same block twice (putting the second tail right before the first) and checks that the two become one.
 
@@ -871,7 +922,7 @@ In plain words: "my neighbors had better point back at me". In a healthy doubly-
 
 The answer is in what unlinking does. Removing a block writes `block->next_free` into `block->prev_free->next_free`. That is a write of an address we got from the block, *to* an address we also got from the block.
 
-If an overflow from the block next door has overwritten those two pointers, the attacker gets to pick both, and unlinking will write any value they like, anywhere they like. This is one of the oldest heap exploits there is, written up in Phrack back in 2001. glibc grew the exact same check a few years later because of it.
+If an overflow from the block next door has overwritten those two pointers, the attacker gets to pick both, and unlinking will write any value they like, anywhere they like. This is one of the oldest heap exploits there is, written up in Phrack (a hacker magazine that has been publishing exploit techniques since the 80s) back in 2001. glibc grew the exact same check a few years later because of it.
 
 With the check in place, the forged pointers almost certainly do not point back at the block. We stop before the write happens. Corruption in the heap's own links means somebody has already written where they should not have. There is no safe way to continue from there, hence the panic.
 
@@ -1022,5 +1073,7 @@ Each step enables the next. The PMM gives `gdt_init` the memory for the TSS stac
 Finally, the VMM and the slab give the heap its arenas and their structs, and the heap, in turn, gives the rest of the kernel `kmalloc`. That completes the memory subsystem: PMM, slab, VMM and heap, in that order, each one standing on the one before it.
 
 The CPU is ready too, but it is still deaf. The old PIC is disabled, and interrupts have been off all along. The only thing that can interrupt the kernel is the kernel's own mistakes, which means no timer, no keyboard, and nothing from the outside world.
+
+I usually enjoy writing chapters, but this particular one was a bit of a pain, because the concepts themselves aren't all that exciting. Sorry if that is visible in the writing. Just don't expect me to rewrite it!
 
 In the next chapter, we go find the hardware that delivers those interrupts. We will dig through the firmware's ACPI tables, set up the APIC, and get a timer to tick. There are a lot of acronyms ahead.
