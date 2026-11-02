@@ -667,3 +667,677 @@ LINT1 as NMI is the classic PC wiring. LINT0 traditionally receives the old PIC'
 >[!NOTE]
 >Modern CPUs also support **x2APIC**, a newer LAPIC mode where the registers are MSRs instead of a memory page. `lapic_init` notices it and logs it, and then ignores it. In the words of the source: "we are NOT handling that lol, I got enough on my plate". The memory-mapped mode we use works on every x86-64 CPU, x2APIC ones included.
 
+## The I/O APIC
+
+The LAPIC can receive now. Time for the other half. `ioapic_init` walks the MADT looking for a type 1 record:
+
+```c
+typedef struct {
+    MADTRecordHeader header;
+    uint8_t io_apic_id;
+    uint8_t reserved;
+    uint32_t io_apic_address;
+    uint32_t global_system_interrupt_base;
+} __attribute__((packed)) MADT_IOAPIC;
+```
+
+`io_apic_address` is the physical address of its registers. We map them with exactly the same device flags as the LAPIC. `global_system_interrupt_base` needs a little more explanation.
+
+>[!IMPORTANT]
+>What is a GSI?
+>
+>A **GSI** (Global System Interrupt) is ACPI's machine-wide numbering of every interrupt pin, across every I/O APIC. If a machine has two I/O APICs with 24 pins each, the first one covers GSIs 0 to 23 and the second one covers GSIs 24 to 47. The second I/O APIC's base is therefore 24, making its pin 3 GSI 27.
+>
+>GatOS only uses the first I/O APIC it finds. Every PC has at least one. The legacy devices are always on the first. Big servers with several would need more work here.
+
+The I/O APIC is stingy with address space. Its whole register page contains exactly two registers:
+
+* `IOREGSEL`, at offset `0x00`, selects which internal register we want to talk to.
+* `IOWIN`, at offset `0x10`, is the window through which we read or write that register.
+
+Every access is therefore two steps. We write the internal register's number into `IOREGSEL`, then read or write `IOWIN`:
+
+```c
+uint32_t ioapic_read(uint32_t reg) {
+    if (ioapic_base == 0) return 0;
+    *(volatile uint32_t*)(ioapic_base + IOAPIC_REGSEL) = reg;
+    return *(volatile uint32_t*)(ioapic_base + IOAPIC_IOWIN);
+}
+```
+
+It is an index register and a data window, the same trick as the PIC's command and data ports, just in memory instead of I/O space. It also means the two steps must never be split up by someone else touching the I/O APIC in between. That cannot happen yet, because only boot code and driver setup ever touch it, and always with interrupts off.
+
+The first useful thing we read is the version register, internal register `0x01`:
+
+```c
+uint32_t ver = ioapic_read(IOAPIC_VER);
+uint32_t count = ((ver >> 16) & 0xFF) + 1;
+```
+
+Bits 16 to 23 hold the index of the *last* redirection entry, so the number of entries is one more than that. QEMU reports 23, for 24 entries.
+
+### Redirection Entries
+
+Each pin has a 64-bit **redirection entry**, stored as two internal 32-bit registers starting at `0x10`. Entry `n` lives in registers `0x10 + 2n` (the low half) and `0x11 + 2n` (the high half):
+
+```c
+void ioapic_set_entry(uint8_t index, uint64_t data) {
+    ioapic_write(IOAPIC_REDTBL + 2 * index, (uint32_t)(data & 0xFFFFFFFF));
+    ioapic_write(IOAPIC_REDTBL + 2 * index + 1, (uint32_t)(data >> 32));
+}
+```
+
+The low half looks a lot like an LVT entry. That is no coincidence, since it does the same job for an external pin:
+
+| Bits | Field |
+| --- | --- |
+| 0 to 7 | Vector to raise |
+| 8 to 10 | Delivery mode (`000`, fixed, a normal interrupt) |
+| 11 | Destination mode (`0`, physical: the destination is an APIC ID) |
+| 12 | Delivery status (read-only, "a message is on its way") |
+| 13 | Polarity (`1` = active low) |
+| 14 | Remote IRR (read-only, more on this soon) |
+| 15 | Trigger mode (`1` = level) |
+| 16 | Mask |
+| 56 to 63 | Destination APIC ID |
+
+`ioapic_init` begins by filling every entry with a safe default:
+
+```c
+uint32_t gsi_base = ioapic_rec->global_system_interrupt_base;
+uint32_t bsp_id = lapic_get_id();
+
+for (uint32_t i = 0; i < count; i++) {
+    uint64_t entry = (1 << 16) | (32 + gsi_base + i);
+    entry |= ((uint64_t)bsp_id << 56);
+    ioapic_set_entry(i, entry);
+}
+```
+
+Each entry is masked (bit 16), aimed at our own core, and raises vector `32 + GSI`. Pin 1 would raise vector 33, pin 4 would raise vector 36, and so on, right above the 32 exception vectors.
+
+Nothing is unmasked here. That is deliberate. A pin only gets unmasked by the driver that owns it, once that driver's handler is registered, because if we unmasked first and registered later, the very first interrupt would arrive with nowhere to go.
+
+## Interrupt Source Overrides
+
+This is where the PC's history catches up with us.
+
+The PIC had 16 lines with fixed jobs. Line 0 was the timer, line 1 the keyboard, line 4 COM1, and so on. Those numbers are the **ISA IRQs**, and decades of software assume them. The I/O APIC was designed so that ISA IRQ `n` normally lands on pin `n`.
+
+*Normally.* Some IRQs do not. The MADT tells us which ones, using **Interrupt Source Override** records (type 2):
+
+```c
+typedef struct {
+    MADTRecordHeader header;
+    uint8_t bus_source;
+    uint8_t irq_source;
+    uint32_t global_system_interrupt;
+    uint16_t flags;
+} __attribute__((packed)) MADT_ISO;
+```
+
+Each record reads as "ISA IRQ `irq_source` is wired to GSI `global_system_interrupt`, with these flags". After filling in the defaults, `ioapic_init` walks these records and rewrites the matching pins:
+
+```c
+if (header->type == MADT_TYPE_ISO) {
+    MADT_ISO* iso = (MADT_ISO*)header;
+    if (iso->global_system_interrupt >= gsi_base &&
+        iso->global_system_interrupt < gsi_base + count) {
+        uint32_t io_index = iso->global_system_interrupt - gsi_base;
+        LOGF("[APIC] ISO: IRQ %u -> GSI %u (Flags: 0x%X)\n",
+             iso->irq_source, iso->global_system_interrupt, iso->flags);
+        ioapic_redirect(io_index, 32 + iso->irq_source, bsp_id, iso->flags);
+    }
+}
+```
+
+Pay attention to the vector, `32 + irq_source` and not `32 + GSI`. The override keeps the *IRQ's* vector and moves it to a different *pin*, so that a driver that knows "the timer is IRQ 0" gets vector 32, no matter which pin the motherboard actually used.
+
+This is what QEMU's MADT says:
+
+```
+[APIC] ISO: IRQ 0 -> GSI 2 (Flags: 0x0)
+[APIC] ISO: IRQ 5 -> GSI 5 (Flags: 0xD)
+[APIC] ISO: IRQ 9 -> GSI 9 (Flags: 0xD)
+[APIC] ISO: IRQ 10 -> GSI 10 (Flags: 0xD)
+[APIC] ISO: IRQ 11 -> GSI 11 (Flags: 0xD)
+```
+
+The first one is the famous one, and practically every PC has it. The timer is IRQ 0, but it is wired to pin **2**. In the original APIC wiring, pin 0 was reserved for the old PIC's output (the "virtual wire" path again), and the timer had to go somewhere else. Pin 2 happened to be free, because on the PIC, line 2 was where the slave plugged into the master, and no device was ever wired there.
+
+The other four keep their pin, and are only overridden for their flags. The ISO flags are two 2-bit fields:
+
+| Bits | Field | `00` | `01` | `11` |
+| --- | --- | --- | --- | --- |
+| 0 to 1 | Polarity | bus default | active high | active low |
+| 2 to 3 | Trigger | bus default | edge | level |
+
+Let's decode `0xD`, or `1101` in binary. Bits 0 to 1 are `01`, meaning active high. Bits 2 to 3 are `11`, meaning level triggered. Those four lines are where QEMU's chipset routes PCI device interrupts, and PCI interrupts are level triggered, unlike the ISA default of edge triggered. The override is there to say so.
+
+`ioapic_redirect` turns those flags into bits 13 and 15 of the redirection entry:
+
+```c
+uint8_t polarity = flags & 0x03;
+uint8_t trigger = (flags >> 2) & 0x03;
+
+if (polarity == 0x03) entry |= (1 << 13);
+if (trigger == 0x03) entry |= (1 << 15);
+```
+
+Only `11` sets a bit. A value of `00`, "bus default", means active high and edge triggered for ISA. A cleared bit already says that.
+
+### Edge and Level Triggering
+
+We keep running into these two words. Let's pin them down.
+
+An **edge triggered** line works like a doorbell. The device pulls the line up and lets go. The *change* itself is the interrupt. Once it has been rung, it has been rung. A **level triggered** line works more like holding a button down. The device pulls the line up and *keeps* it there until somebody deals with it, typically by reading a status register on the device.
+
+Level triggering exists because devices share lines. Four PCI devices on one line can each hold it up, and as long as any of them is holding it, the interrupt stays active. With a doorbell, two devices ringing at nearly the same moment would merge into a single ring, and one of them would simply be forgotten.
+
+Getting this wrong produces one of two classic failures:
+
+* If a level line is configured as edge, the device holds the line up, and the I/O APIC sees one rising edge and sends one interrupt. If the handler does not fully clear the device, or a second device on the same line also wants attention, the line just *stays* up. Without a new edge there is never a new interrupt, and the device goes silent.
+* If an edge line is configured as level, a short pulse looks like a held line, and the I/O APIC sends the interrupt. Because the pin is level triggered, it then waits for an EOI before it looks at the line again. This waiting is what **Remote IRR** (bit 14) tracks, meaning "I've sent this one, and I'm waiting for the LAPIC to say it's done". It works out in the end, but it is fragile in ways that depend on timing.
+
+This is also the *other* reason EOIs matter. For a level triggered pin, the LAPIC's EOI travels back to the I/O APIC and clears Remote IRR. Without it, that pin stays blocked even after the LAPIC side is fixed.
+
+## Unmasking
+
+Drivers switch their pin on with `ioapic_unmask`:
+
+```c
+void ioapic_unmask(uint8_t irq) {
+    uint32_t low = ioapic_read(IOAPIC_REDTBL + 2 * irq);
+    ioapic_write(IOAPIC_REDTBL + 2 * irq, low & ~(1 << 16));
+}
+```
+
+We read the low half, clear bit 16, and write it back (only the low half, since that is where the mask lives). The keyboard will do this in Chapter 11, for pin 1.
+
+>[!TIP]
+>Look back at the timer's override with the default fill in mind. Pin 0 got the default entry, vector `32 + 0 = 32`. Pin 2 was rewritten by the override, to vector `32 + IRQ 0 = 32`. That is two pins with the same vector. Is that a problem?
+>
+>It is not, as long as both of them stay masked (and they do). They also have to, for a reason that goes beyond the I/O APIC. The scheduler's tick (we will set it up later in this chapter) comes from the **LAPIC timer**, which raises vector 32 too. If the old timer chip's IRQ 0 were ever unmasked, the scheduler would suddenly be running on two clocks at once.
+
+>[!NOTE]
+>`timer_init` used to end with `ioapic_unmask(0)`, under a comment saying it unmasks "IRQ 0 (System Timer)". That single line holds three mistakes. The LAPIC timer never goes through the I/O APIC at all, so there was nothing to unmask for it. `ioapic_unmask` takes a *pin*, and IRQ 0 sits on pin 2. And pin 0, the one it actually unmasked, is the old PIC's slot, carrying the same vector 32 as the scheduler.
+>
+>It only stayed harmless because the PIC was masked on its own end. The line is gone now. A test makes sure pin 0 stays masked.
+
+All of the APIC setup is wrapped up in a single call, `apic_init`:
+
+```c
+void apic_init(void) {
+    LOGF("[APIC] Beginning hardware interrupt controller setup...\n");
+
+    // disable museum mode
+    disable_pic();
+    // enable lapic
+    lapic_init();
+    //enable ioapic for external interrupts
+    ioapic_init();
+
+    LOGF("[APIC] Interrupt subsystem is online.\n");
+}
+```
+
+`disable_pic` runs here a second time, since `idt_init` already called it once. It is cheap. It also means the APIC setup does not depend on someone else having remembered.
+
+The plumbing is now in place. Every I/O APIC pin is set up and masked, the LAPIC is accepting interrupts, and the CPU itself keeps interrupts off (`cli`) until the very end of `kernel_bootstrap()`. What we still do not have is anything that actually *fires*.
+
+## What We Need From Time
+
+A kernel needs time for three quite different things. The scheduler needs an **interrupt, later**, to take the CPU back from a program every few milliseconds whether the program likes it or not. The rest of the kernel needs a **clock it can read**, to answer questions like "how long has the system been up?" or "how long did that take?". And plenty of code needs to **wait**, where "sleep for 100 ms" has to mean 100 real milliseconds.
+
+The PC has four different clocks, and none of them is good at all three:
+
+| Clock | Can interrupt? | Can be read? | Frequency known? | Notes |
+| --- | --- | --- | --- | --- |
+| PIT | Yes | Yes, awkwardly | Yes, fixed | Ancient, slow to access |
+| HPET | Yes | Yes, 64-bit counter | Yes, from its registers | Not always present |
+| LAPIC timer | Yes, per core | Yes | **No** | Fast, private to its core |
+| TSC | Through the LAPIC | Yes, one instruction | **No** | Fastest to read |
+
+Look at the last two rows. The two best clocks, the ones built right into the CPU, are the two whose speed nobody tells us, while the ones whose speed we *do* know are old, slow, or optional. The plan, then, is to measure the good clocks against the trustworthy ones. This is called **calibration**. It is the heart of this part. Before we get there, let's go through the four clocks one by one.
+
+### The PIT
+
+The **PIT** (Programmable Interval Timer, the Intel 8253/8254) is the oldest of the bunch. Its input frequency is fixed at **1,193,182 Hz**.
+
+>[!NOTE]
+>That weird number comes from the original IBM PC, which had a single crystal on the board, running at 14.31818 MHz. That is four times the frequency of the NTSC color TV signal, because the PC also had to be able to drive a TV. To save a part, everything else was derived from that one crystal by dividing it down, and dividing it by 12 gives 1.193182 MHz.
+>
+>Fifty years later, we are still counting time in units of an American color TV signal.
+
+The PIT has three channels. We only use channel 0. Each channel counts down from a 16-bit value at that fixed rate, and we program it through I/O ports, with `0x43` as the command port and `0x40` as channel 0's data port:
+
+```c
+void pit_set_oneshot(uint16_t ticks) {
+    // Channel 0, Access Mode lobyte/hibyte, Mode 0 (Interrupt on Terminal Count), Binary
+    outb(0x43, 0x30); 
+    outb(0x40, (uint8_t)(ticks & 0xFF));
+    outb(0x40, (uint8_t)((ticks >> 8) & 0xFF));
+}
+```
+
+Here, the command byte `0x30` is `00 11 000 0` in binary. Bits 6 to 7 select channel 0, bits 4 to 5 say "low byte first, then high byte", bits 1 to 3 select mode 0 ("count down once, then signal"), and bit 0 selects plain binary counting. We then send the 16-bit count one byte at a time, because the port is only 8 bits wide.
+
+That 16-bit counter is the PIT's big limitation. `0xFFFF` ticks at 1,193,182 Hz is about **54.9 ms**, the longest single interval the PIT can measure.
+
+Reading the count back has a catch of its own. A naive read looks like this:
+
+```c
+// BROKEN
+uint8_t low = inb(0x40);
+uint8_t high = inb(0x40);
+```
+
+The count is 16 bits but the port is 8, so it takes two reads, and the counter keeps ticking between them. Say the counter reads `0x0100` when we grab the low byte, `0x00`. Before we grab the high byte, it ticks down to `0x00FF`, making the high byte `0x00` too. We stitch together `0x0000`, a value the counter never actually had, off by 256 ticks because of one unlucky moment.
+
+The fix is to tell the PIT to hold still first:
+
+```c
+static uint16_t pit_latch(void) {
+    outb(0x43, 0x00);
+    uint8_t low = inb(0x40);
+    uint8_t high = inb(0x40);
+    return (uint16_t)(((uint16_t)high << 8) | low);
+}
+```
+
+The command `0x00` is a **latch** command for channel 0. It freezes a snapshot of the count. The next two reads return that snapshot, no matter how far the real counter has moved in the meantime.
+
+### The HPET
+
+The **HPET** (High Precision Event Timer) is the PIT's modern replacement, with a 64-bit counter that only ever counts up plus a few comparators that can raise interrupts. GatOS only uses the counter. It is memory-mapped, and ACPI tells us where it is with a table that is, conveniently, called `"HPET"`:
+
+```c
+struct HpetSdt {
+    ACPISDTHeader header;
+    uint32_t event_timer_block_id;
+    uint8_t address_space_id;
+    uint8_t register_bit_width;
+    uint8_t register_bit_offset;
+    uint8_t reserved0;
+    uint64_t address;
+    uint8_t hpet_number;
+    uint16_t minimum_tick;
+    uint8_t page_protection;
+} __attribute__((packed))*hpet_table;
+```
+
+The only field we need is `address`, the physical address of the HPET's registers. `hpet_init` maps them with the same device flags as the APICs, and lays a struct over the mapping:
+
+```c
+typedef struct {
+    uint32_t capabilities_low;
+    uint32_t capabilities_high; // Bits 63:32 = Period in femtoseconds
+    uint32_t reserved0;
+    uint32_t reserved1;
+    uint64_t configuration;
+    uint64_t reserved2;
+    uint64_t interrupt_status;
+    uint64_t reserved3[25];     // Padding to reach 0xF0
+    uint64_t main_counter;
+    uint64_t reserved4;
+} __attribute__((packed)) hpet_regs_t;
+```
+
+A struct over device registers has to match the hardware's layout byte for byte. The `reserved3[25]` padding is there purely to push `main_counter` to offset `0xF0`, where the hardware keeps it.
+
+The most interesting field is the top half of the capabilities register, which holds the length of one tick in **femtoseconds** (10^-15 seconds, or a millionth of a nanosecond). QEMU reports:
+
+```
+[TIMER] HPET initialized. Period: 10000000 fs (100 MHz)
+```
+
+10,000,000 fs is 10 ns, meaning the counter ticks 100 million times per second. On real Intel boards, you will often see 69,841,279 fs instead (14.31818 MHz). That is the PC's TV crystal again, undivided this time.
+
+Turning the HPET on takes two bits in its configuration register:
+
+```c
+hpet->configuration |= 0x01;
+hpet->configuration &= ~0x02;
+```
+
+Bit 0 starts the counter. Bit 1, "legacy replacement", would make the HPET take over the PIT's and the real-time clock's interrupt lines. We want the PIT to keep working as a fallback and leave it off.
+
+Before calibration is allowed to trust the HPET, `hpet_counter_advances` asks it three questions. First, is the counter 64 bits wide (capabilities bit 13)? A 32-bit counter at 100 MHz wraps around every 43 seconds. Second, is the period sane? The spec says a tick can be at most 100 ns (100,000,000 fs).
+
+A `0` or anything larger means broken firmware. Third, does the counter actually *move*? It reads the counter, waits about 100,000 TSC ticks, and checks that the value changed, because some virtual machines advertise an HPET whose counter is frozen solid.
+
+The `volatile` lesson from the LAPIC registers applies here too, and GatOS got it wrong. The HPET pointer used to be a plain `hpet_regs_t*`. Look at what that means for the loop that checks the counter moves:
+
+```c
+// BROKEN (with hpet declared as a plain hpet_regs_t*)
+uint64_t first = hpet_read_counter();
+uint64_t deadline = tsc_read() + 100000;
+while (tsc_read() < deadline) {
+    if (hpet_read_counter() != first) return true;
+}
+```
+
+`hpet_read_counter` is just `return hpet->main_counter`, which to the compiler is an ordinary memory read. Nothing inside the loop writes to memory, so it is perfectly entitled to read `main_counter` *once*, before the loop, and compare that one stale value forever. The HPET would "never advance", and we would fall back to the PIT for no reason at all. Every other polling loop in the file had the same problem, and `sleep_ms` before the scheduler starts could have spun forever.
+
+It worked anyway, because the compiler happened not to make that optimization. Nothing *made* it work. The pointer is now a `volatile hpet_regs_t*`, which turns "happened to work" into "has to work".
+
+### The LAPIC Timer
+
+The LAPIC has a timer of its own, the one we saw in the LVT. It counts down from an initial value at the CPU's bus frequency, divided by a configurable divisor, and three registers drive it:
+
+* `LAPIC_TDCR` (divide configuration) sets the divisor. GatOS writes `0x03`, meaning "divide by 16". The encoding is famously strange: `0x0` is 2, `0x1` is 4, `0x2` is 8, `0x3` is 16, and then it jumps to `0x8` for 32. Just look it up every time.
+* `LAPIC_TICR` (initial count) is where we write the starting value, and writing it starts the countdown.
+* `LAPIC_TCCR` (current count) is read-only, and tells us where the countdown is right now.
+
+When the count reaches zero, the LAPIC raises the vector stored in `LAPIC_LVT_TIMER`. What happens after that depends on the LVT's timer mode bits. It can stop (one-shot), reload and go again (periodic), or use a third mode we will get to with the TSC.
+
+The LAPIC timer is per-core, fast to access, and needs no I/O APIC pin. Unfortunately, nobody tells us its bus frequency.
+
+### The TSC
+
+The **TSC** (Time Stamp Counter) is a 64-bit counter inside the CPU itself. `rdtsc` reads it in a single instruction, making it the cheapest clock there is:
+
+```c
+uint64_t tsc_read(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+```
+
+On old CPUs, the TSC counted actual clock cycles, speeding up and slowing down along with the CPU's frequency, which made it useless as a clock. Modern CPUs have an **invariant TSC** that ticks at a fixed rate no matter what the core is doing, and CPUID leaf `0x80000007` (`EDX` bit 8) says whether we have one.
+
+GatOS assumes the TSC is invariant, an assumption that holds for every x86-64 CPU from the last fifteen years or so, and for QEMU.
+
+The TSC's frequency is sometimes reported through CPUID, but often it is not. It gets calibrated too.
+
+## Calibration
+
+Calibration sounds fancy, but the idea is simple. We pick a **reference** clock whose frequency we know (the HPET or the PIT). We pick the **target** clocks we want to measure (the TSC and the LAPIC timer, both at once). We start everything, wait for a known amount of time on the reference, and count how far each target got in the meantime.
+
+`calibrate_once` does one such measurement. Let's break it down piece by piece.
+
+```c
+lapic_write(LAPIC_TDCR, 0x03);       // Divisor 16
+lapic_write(LAPIC_TICR, 0xFFFFFFFF); // Max count
+uint64_t abort_at = tsc_read() + (uint64_t)CALIBRATE_MS * 100 * CALIBRATE_MIN_TSC;
+bool complete = false;
+```
+
+Here, we set the LAPIC timer's divisor to 16 and start it counting down from `0xFFFFFFFF`, as far as it can possibly go. It cannot run out during the measurement. The TSC needs no setup, since it is always running.
+
+`abort_at` is a safety deadline, 10 * 100 * 1,000,000 = 1 billion TSC ticks from now. If the reference clock is dead, the loop gives up at that point instead of spinning forever.
+
+Yes, we are using the TSC to time out the calibration *of the TSC*, but only as a very rough bound. Any real CPU's TSC runs at 100 MHz or more, making a billion ticks at most 10 seconds. The deadline only has to stop the loop eventually. It does not have to be precise.
+
+Then we wait on the reference:
+
+```c
+if (use_hpet) {
+    uint64_t target = ((uint64_t)CALIBRATE_MS * 1000000000000ULL) / hpet_period;
+    uint64_t start = hpet_read_counter();
+
+    lapic_start = lapic_read(LAPIC_TCCR);
+    tsc_start = tsc_read();
+
+    while (tsc_read() < abort_at) {
+        if (hpet_read_counter() - start >= target) { complete = true; break; }
+    }
+}
+```
+
+`CALIBRATE_MS` is 10, for a 10 ms window. `target` is how many HPET ticks make up those 10 ms. A millisecond is 10^12 femtoseconds, and with QEMU's period, that is `10 * 10^12 / 10,000,000 = 1,000,000` HPET ticks.
+
+We note where the HPET, the LAPIC timer and the TSC are, then spin until the HPET has moved a million ticks.
+
+Once it has, we read off the results:
+
+```c
+uint64_t lapic_end = lapic_read(LAPIC_TCCR);
+uint64_t tsc_end = tsc_read();
+```
+
+The differences between start and end are how far each target got in 10 ms. The LAPIC timer counts down, giving a distance of `lapic_start - lapic_end`. The TSC counts up, giving `tsc_end - tsc_start`. A window shorter than `CALIBRATE_MIN_TSC` (1,000,000) TSC ticks is rejected as nonsense.
+
+Let's put QEMU's numbers on it. The boot log says:
+
+```
+[TIMER] HPET: 3/3 samples, TSC 3700040 ticks/ms (3700 MHz), LAPIC 62501 ticks/ms
+```
+
+The TSC runs at about 3.7 GHz. The LAPIC timer did 62,501 ticks per millisecond with a divisor of 16, so its input clock runs at `62,501 * 16 * 1000 = 1,000,016,000` Hz, or 1 GHz give or take 0.0016%. QEMU emulates the APIC timer at exactly 1 GHz, a nice confirmation that the whole thing works.
+
+If the HPET is missing or broken, the PIT steps in as the reference:
+
+```c
+pit_set_oneshot(0xFFFF);
+uint64_t settle = tsc_read() + 10000;
+while (tsc_read() < settle) { }
+
+uint16_t start_val = pit_latch();
+uint16_t target = (uint16_t)((PIT_FREQUENCY / 1000) * CALIBRATE_MS);
+// ... note the LAPIC and TSC ...
+while (tsc_read() < abort_at) {
+    uint16_t elapsed = (uint16_t)(start_val - pit_latch());
+    if (elapsed >= target) { complete = true; break; }
+}
+```
+
+The idea is the same. We start the PIT counting down from `0xFFFF`, give it a moment to load the count, and then wait for `1193 * 10 = 11,930` PIT ticks. That is well under the 65,535 the counter can hold, and it cannot run out halfway through. Since the PIT counts *down*, `start_val - pit_latch()` is how far it has gone.
+
+### Three Samples and a Median
+
+`timer_calibrate_all` does not trust a single window. It runs three of them, and takes the **median** of each clock's results:
+
+```c
+static uint64_t median3(uint64_t x, uint64_t y, uint64_t z) {
+    if (x > y) { uint64_t t = x; x = y; y = t; }
+    if (y > z) { uint64_t t = y; y = z; z = t; }
+    if (x > y) { uint64_t t = x; x = y; y = t; }
+    return y;
+}
+```
+
+Three compare-and-swaps sort the three values. The middle one is returned.
+
+You might wonder why we take the median and not the average. The reason is what can go *wrong* with a single window, where something can steal time right in the middle of it. On real hardware, that is the firmware's System Management Mode, which can freeze the whole machine for a while to do its own thing.
+
+In a virtual machine, it is the host deciding to run something else for a bit. Either way, the reference clock keeps going while our loop does not get to check it. We notice the 10 ms late, and by then the TSC has gone further than it should have.
+
+Say three windows measure 37.00 million, 37.01 million, and, with one such hiccup, 52.0 million TSC ticks. The average is 42.0 million, 13% too fast. Every sleep in the system would come out 13% too short. The median is 37.01 million. As long as two of the three windows agree, one bad window cannot move the median at all.
+
+The result goes through two more checks before anyone uses it:
+
+```c
+uint64_t hz = (dtsc / CALIBRATE_MS) * 1000ULL;
+if (hz < TSC_HZ_MIN || hz > TSC_HZ_MAX) {
+    LOGF("[TIMER] Calibrated TSC of %lu Hz is not a real frequency.\n", hz);
+    panic("timer: TSC calibration produced an impossible frequency");
+}
+```
+
+A TSC below 100 MHz or above 10 GHz means something went badly wrong. Better to panic now than to run the whole system on a broken clock. Then, if the CPU reports its own TSC frequency (leaves `0x15` and `0x16` on Intel, a P-state MSR on AMD), `tsc_hz_declared` compares the two and warns if they differ by more than 10%. QEMU does not report one:
+
+```
+[TIMER] Hardware reports no TSC frequency; measurement stands alone.
+```
+
+The fallbacks chain all the way down. We use the HPET if it is there and alive, the PIT if the HPET produced nothing usable, and a panic if even the PIT fails. The results end up in `tsc_tpm` (TSC ticks per millisecond) and, through `lapic_set_tpm`, in the APIC code's own `ticks_per_ms`.
+
+## Starting the Tick
+
+`timer_init` can finally put everything together:
+
+```c
+void timer_init(void) {
+    boot_tsc = tsc_read();
+    
+    hpet_init();
+    timer_calibrate_all();
+
+    // The LAPIC timer interrupts its own core directly, so there's no I/O APIC pin to unmask
+    irq_register(INT_FIRST_INTERRUPT, (irq_handler_t)timer_handler);
+
+    // Enable TSC Deadline tickless mode if supported
+    uint32_t a, b, c, d;
+    cpuid(1, 0, &a, &b, &c, &d);
+    if (c & (1u << 24)) {
+        tsc_deadline_mode = true;
+        LOGF("[TIMER] TSC-Deadline tickless mode enabled.\n");
+    } else {
+        lapic_timer_periodic(10000, INT_FIRST_INTERRUPT);
+        LOGF("[TIMER] TSC-Deadline not available; using 10ms periodic timer.\n");
+    }
+}
+```
+
+`boot_tsc` is "time zero" for the uptime functions we will see shortly. The handler goes on vector 32, the first one after the exceptions. For now it does very little: it counts a tick and calls into the scheduler we will build in Chapter 14.
+
+After that, there are two ways to keep the scheduler ticking.
+
+### Periodic Mode
+
+The classic way is to program the LAPIC timer to fire every 10 ms, forever:
+
+```c
+void lapic_timer_periodic(uint32_t us, uint8_t vector) {
+    if (ticks_per_ms == 0) return;
+    uint32_t ticks = (uint32_t)(((uint64_t)us * ticks_per_ms) / 1000);
+
+    lapic_write(LAPIC_TDCR, 0x03); // Divide by 16
+    lapic_write(LAPIC_LVT_TIMER, vector | LVT_TIMER_PERIODIC);
+    lapic_write(LAPIC_TICR, ticks);
+}
+```
+
+With QEMU's numbers, 10,000 µs becomes `10000 * 62501 / 1000 = 625,010` LAPIC ticks. The divisor has to be 16 again, the same one we calibrated with, or `ticks_per_ms` would be describing a different clock. This is the mode GatOS uses on QEMU's default `kvm64` CPU, since it does not offer the alternative.
+
+### TSC-Deadline Mode
+
+The modern way is to tell the LAPIC "fire when the TSC reaches *this exact value*", instead of "fire every 10 ms". CPUID leaf 1, `ECX` bit 24 says whether the CPU supports it. Arming it takes two steps: we put the LVT timer in TSC-deadline mode (bits 17 to 18 set to `10`), then write the target TSC value to MSR `0x6E0`, `IA32_TSC_DEADLINE`:
+
+```c
+void lapic_tsc_arm(uint64_t tsc_deadline, uint8_t vector) {
+    lapic_write(LAPIC_LVT_TIMER, (uint32_t)vector | LVT_TIMER_TSC_DEADLINE);
+    // The SDM wants MFENCE between the MMIO write to the LVT and the WRMSR, lfence doesn't order stores
+    __asm__ volatile("mfence" ::: "memory");
+    tsc_deadline_arm(tsc_deadline);
+}
+```
+
+The advantage is that a deadline does not have to be periodic. If the CPU is idle and nothing needs to wake up for 2 seconds, we can set the deadline 2 seconds out. The CPU then sleeps through the 200 ticks it would otherwise have woken up for.
+
+This is called **tickless** operation, the way the scheduler's `timer_arm_next` works (a Chapter 14 story). In this mode, `timer_init` does not arm anything at all, leaving the first deadline to the first time the scheduler runs.
+
+Mind the fence between the two writes. The LVT write is a store to uncached memory, and `wrmsr` to the deadline MSR is *not* a serializing instruction. Without a fence, the CPU is free to perform the MSR write while the LVT store is still on its way, arming a deadline while the timer is still in its old mode. Intel's manual spells out the fix, an `mfence` between the two.
+
+The code used to have an `lfence` there instead, which looks like the right kind of instruction, but `lfence` only orders *loads*, and the problem here is a store. That fence did nothing.
+
+### Timers and Deep Sleep
+
+`cpu_idle_init` picks the deepest C-state the CPU offers for `mwait`. Now that we know where the timer interrupt comes from, there is a catch.
+
+In deep C-states, a core switches off as much of itself as it can, and on older CPUs, that includes the LAPIC timer. The core goes to sleep waiting for the timer to wake it up, while the timer has stopped too. The core will only wake up when some *other* interrupt happens to arrive (maybe a keypress, maybe never).
+
+CPUs whose LAPIC timer keeps running in every C-state advertise it with **ARAT**, the "Always Running APIC Timer" bit, in CPUID leaf 6, `EAX` bit 2. `cpu_idle_init` now checks for it:
+
+```c
+// Without ARAT (Always Running APIC Timer), the LAPIC timer stops in C2 and deeper, and
+// the deadline that should wake us never fires. C1 is the only safe choice then
+cpuid(0, 0, &a, &b, &c, &d);
+bool arat = false;
+if (a >= 6) {
+    cpuid(6, 0, &a, &b, &c, &d);
+    arat = a & (1u << 2);
+}
+if (!arat) mwait_cstate_hint = 0x00;
+```
+
+Without ARAT, we give up on deep sleep. C1 (hint `0x00`) keeps the timer running everywhere.
+
+>[!NOTE]
+>Fun fact! This one was not caught by any test. It could not have been, because QEMU does not offer `mwait` to the guest at all, and GatOS idles with `hlt` there. It took writing down "the core sleeps, and the timer wakes it up" right next to "the deepest C-state available" to see that the second sentence can break the first.
+
+## Sleeping
+
+Once the TSC is calibrated, the rest is mostly arithmetic. Here is `sleep_ms`:
+
+```c
+void sleep_ms(uint64_t ms) {
+    if (ms == 0) return;
+
+    if (sched_current() != NULL) {
+        sched_sleep(ms);
+        return;
+    }
+
+    if (tsc_tpm > 0) {
+        uint64_t target = tsc_read() + (ms * tsc_tpm);
+        while (tsc_read() < target) __asm__ volatile("pause");
+    } else if (hpet_is_available()) {
+        uint64_t q = 1000000000000ULL / hpet_period;
+        uint64_t r = 1000000000000ULL % hpet_period;
+        uint64_t target = hpet_read_counter() + ms * q + (ms * r) / hpet_period;
+        while (hpet_read_counter() < target) __asm__ volatile("pause");
+    } else {
+        // ... PIT, one millisecond at a time ...
+    }
+}
+```
+
+Once the scheduler is running, sleeping means "let someone else run until I am due". That is `sched_sleep`, which belongs to the scheduler. Before that, there is nobody else to run, and we spin. The `pause` instruction is the same hint the spinlocks use, telling the CPU this is a spin loop, saving power and playing nicer with hyper-threading.
+
+The TSC path is the obvious one. The HPET path has an odd `q` and `r` in it, where you might expect a plain `ms * 10^12 / hpet_period`. The reason is overflow. `ms * 10^12` overflows 64 bits once `ms` passes about 18.4 million, roughly 5 hours. Nobody sleeps that long at boot, but the fix costs nothing.
+
+We split 10^12 by the period into a quotient `q` and a remainder `r`, where `10^12 = q * period + r`. Then `ms * 10^12 / period` becomes `ms * q + ms * r / period`, and neither product gets anywhere near overflowing. The remainder term matters for periods that do not divide 10^12 evenly, like that 69,841,279 fs from real hardware.
+
+`sleep_us` is the same idea at microsecond resolution, minus the scheduler path. Sleeping for a few microseconds is not worth a context switch. It always spins.
+
+Uptime is even easier. In milliseconds, it is just TSC ticks since `timer_init`, divided by ticks per millisecond:
+
+```c
+uint64_t get_uptime_ms(void) {
+    if (tsc_tpm == 0) return 0;
+    return (tsc_read() - boot_tsc) / tsc_tpm;
+}
+```
+
+Nanoseconds need the same overflow care as the HPET path:
+
+```c
+uint64_t get_uptime_ns(void) {
+    if (tsc_tpm == 0) return 0;
+    uint64_t delta = tsc_read() - boot_tsc;
+    uint64_t whole = delta / tsc_tpm;
+    uint64_t rem = delta % tsc_tpm;
+    return whole * 1000000 + (rem * 1000000) / tsc_tpm;
+}
+```
+
+The direct formula would be `delta * 1,000,000 / tsc_tpm`. At 3.7 GHz, `delta * 1,000,000` overflows once `delta` passes about 1.8 * 10^13 ticks, which is only about 83 minutes of uptime, after which every timestamp in the system would be garbage.
+
+Instead, the code splits `delta` into whole milliseconds (safe to multiply) and the leftover ticks. There are always fewer leftover ticks than one millisecond's worth, and their product stays small. The answer is the same, and `whole * 1,000,000` will not overflow for about 580 years of uptime.
+
+## Putting It All Together
+
+Here is this chapter's slice of `kernel_bootstrap()`, right after the heap:
+
+```c
+// ACPI and APIC come after memory management since they require dynamic memory for tables and structures
+// and they need to be initialized before we can safely enable interrupts
+acpi_init(mb);
+// ...
+apic_init();
+// ...
+
+// Timers before scheduler
+timer_init();
+```
+
+Each step builds on the ones before it. GRUB's Multiboot2 tag gives `acpi_init` the RSDP, and the physmap (or the VMM, when the physmap is not enough) gives it a way to read the tables. `acpi_find_table("APIC")` then gives `apic_init` the MADT, and with it the I/O APIC's address, the NMI wiring and the interrupt source overrides. The VMM maps the LAPIC and I/O APIC registers as uncacheable device memory, the job `VM_FLAG_DEVICE` was built for.
+
+By the time `apic_init` returns, the PIC has been remapped out of the exception range and masked, the LAPIC is switched on, and every I/O APIC pin is set up and masked, waiting for its driver. Finally, `acpi_find_table("HPET")` gives `timer_init` a reference clock. The calibration measures the TSC and the LAPIC timer against it. From then on, the LAPIC timer (periodic or TSC-deadline) is ready to drive the scheduler.
+
+The EOI finally makes sense too. Every hardware interrupt marks itself "in service" in the LAPIC, and holds back everything of equal or lower priority until the EOI clears it.
+
+The kernel can hear now. In the next chapter, we give it something to listen to. User programs will talk to the kernel through the `syscall` instruction, finally explaining all those stack switches and that `swapgs` from Chapter 9. The keyboard will also become the first device in the system with a real, unmasked I/O APIC pin.
