@@ -32,7 +32,7 @@
 #include <tests/tests.h>
 #include <klibc/string.h>
 
-#define TOTAL_DBG 13
+#define TOTAL_DBG 14
 
 static uint8_t multiboot_buffer[8 * 1024];
 
@@ -171,6 +171,10 @@ void kernel_test(void* mb_info, char* KERNEL_VERSION) {
     kprintf("Running TTY Abstraction tests...\n");
     test_tty();
     QEMU_LOG("TTY Test Suite Completed", TOTAL_DBG);
+
+    kprintf("Running PS/2 and Keyboard tests...\n");
+    test_input();
+    QEMU_LOG("Input Test Suite Completed", TOTAL_DBG);
 
     kprintf("Running Multitasking & Userspace tests...\n");
     syscall_init();
