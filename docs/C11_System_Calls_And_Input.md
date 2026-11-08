@@ -1,21 +1,23 @@
 # Chapter 11: System Calls and Input
 
-You survived the acronyms, congrats! This is the chapter where GatOS starts to feel like a computer you can actually *use*, because by the end of it, you can type on it.
+All aboard! Our PCI Express train is pulling out of acronym land, and the luscious gardens and endless fields are already shrinking in the horizon by the window. The timers and the APIC stay behind on the platform. Ahead, slowly rising over the mountains, is the modern metropolis of userspace, and exciting new adventures await us there! 
+
+This is the chapter where GatOS starts to feel like a computer you can actually *use*, because by the end of it, you can type on it.
 
 A program running in ring 3 is, by design, almost completely powerless. It cannot touch kernel memory, it cannot talk to devices, and it cannot even turn interrupts off. If it wants to print "Hello", someone with more privilege has to do it on its behalf. Right now, nobody is listening.
 
-The first half of this chapter gives it a way to ask. We set up the `syscall` instruction (finally explaining all those stack switches from Chapter 9), and look at everything the kernel has to check before it believes a word a program says.
+The first half of this chapter gives it a way to ask. We set up the `syscall` instruction, and look at everything the kernel has to check before it believes a word a program says.
 
-The second half is the keyboard. We bring up the ancient PS/2 controller, decode the bytes a keyboard sends, and build a small hub that decides where each keypress ends up.
+The second half is the keyboard. We bring up the ancient PS/2 controller (the chip old PC keyboards plug into), decode the bytes a keyboard sends, and build a small hub that decides where each keypress ends up.
 
 >[!NOTE]
 >The code for this chapter lives in [`syscall.c`](/src/kernel/sys/syscall.c), [`syscall_entry.S`](/src/arch/x86_64/cpu/syscall_entry.S), [`i8042.c`](/src/kernel/drivers/i8042.c), [`keyboard.c`](/src/kernel/drivers/keyboard.c) and [`input.c`](/src/kernel/drivers/input.c), along with their headers.
 
 ## What is a System Call?
 
-Back in Chapter 9, we split the world into kernel and user. User code runs in ring 3, its pages are marked as user pages, and everything else is off limits. A user program that tries to read a kernel address gets a page fault. A user program that tries `outb` gets a General Protection fault. That is the whole point of the split: a buggy (or malicious) program can only ever break itself.
+Back in Chapter 9, we split the world into kernel and user. User code runs in ring 3, its pages are marked as user pages, and everything else is off limits. If a user program tries to read a kernel address, it gets a page fault, and if it tries `outb`, it gets a General Protection fault. That is the whole point of the split in the first place, because a buggy (or malicious) program can only ever break itself.
 
-But a program that can only break itself cannot do much else either. Printing to the screen means writing to the framebuffer (kernel memory). Reading the keyboard means talking to a device. Getting more memory means editing page tables. Every useful thing a program wants to do requires privilege it does not have. That is intentional.
+The catch is that, locked in like this, a program cannot do much else either. Printing to the screen means writing to the framebuffer (kernel memory). Reading the keyboard means talking to a device (kernel work). Getting more memory means editing page tables (VMM, so kernel work). Every useful thing a program wants to do requires privilege it does not have. That is intentional.
 
 A **system call** (or syscall) is the controlled doorway through those walls. The program does not get privilege. Instead, it asks the kernel to perform one specific, well defined operation. Whether it happens is the kernel's call.
 
@@ -34,11 +36,11 @@ printf("Hello")                       (ring 3, ulibc)
 The interesting part is the arrow in the middle. Somehow, the CPU has to go from running user code to running kernel code, at a place the kernel chose (never the program), and then back again. Everything before that arrow is ordinary userspace C, and everything after it is ordinary kernel C. This chapter is mostly about the arrow.
 
 >[!IMPORTANT]
->A syscall is not a function call, even though C libraries go to great lengths to make it look like one. The program cannot pick *where* in the kernel it lands. It can only pick *which* operation it wants, by putting a number in a register. The kernel looks that number up in its own table. What happens next is none of the program's business. This is what makes the doorway safe: there is exactly one way in, and the kernel is standing right behind it.
+>A syscall is not a function call, even though C libraries go to great lengths to make it look like one. The program cannot pick *where* in the kernel it lands. It can only pick *which* operation it wants, by putting a number in a register. The kernel looks that number up in its own table. What happens next is none of the program's business. This is what makes the doorway safe. There is exactly one way in, and the kernel is standing right behind it.
 
 ## Why Not Just Use an Interrupt?
 
-We already have a mechanism that jumps from ring 3 into kernel code at a location the kernel chose. It is called an interrupt.
+Fair question. We already have a mechanism that jumps from ring 3 into kernel code at a location the kernel chose. It is called an interrupt.
 
 In fact, that is how syscalls were done for a long time. Linux on 32-bit x86 used `int 0x80`: the program puts the syscall number in `eax`, executes `int 0x80`, and the CPU treats it like any other interrupt with vector `0x80`.
 
@@ -63,12 +65,12 @@ AMD's answer, when they designed x86-64, was the `syscall` and `sysret` pair. Th
 4. Loads `cs` and `ss` with fixed, precomputed values, without reading the GDT
 5. Jumps to the address the kernel stored in advance
 
-No IDT, no TSS and no memory accesses at all. `sysret` is the mirror image: `rip` comes back from `rcx`, `rflags` from `r11`, and the user segments are, once again, precomputed.
+No IDT, no TSS and no memory accesses at all. `sysret` is the mirror image, and it works because `rip` comes back from `rcx`, `rflags` from `r11`, and the user segments are, once again, precomputed.
 
-Note what is missing from that list: the stack. `syscall` does not switch stacks and it does not push anything. When the first instruction of our handler runs, it is in ring 0, but `rsp` still points at the user's stack (memory the user program fully controls). Chapter 9 already explained the consequence, along with the `gs` trick we use to deal with it. We are about to see the full picture.
+Note what is missing from that list. There is no stack switch. `syscall` does not switch stacks and it does not push anything. When the first instruction of our handler runs, it is in ring 0, but `rsp` still points at the user's stack (memory the user program fully controls). Chapter 9 already explained the consequence, along with the `gs` trick we use to deal with it. We are about to see the full picture.
 
 >[!NOTE]
->Fun fact! Intel had its own pair, `sysenter` and `sysexit`. It came first (with the Pentium II) and worked differently. In 64-bit mode, Intel CPUs support AMD's `syscall` as well, and that's what every 64-bit kernel uses. On AMD CPUs, `sysenter` doesn't even work in 64-bit mode.
+>Fun fact (for real this time)! Intel had its own pair, `sysenter` and `sysexit`. It came first (with the Pentium II) and worked differently. In 64-bit mode, Intel CPUs support AMD's `syscall` as well, and that's what every 64-bit kernel uses. On AMD CPUs, `sysenter` doesn't even work in 64-bit mode. You gotta love x86 man.
 
 ## Setting Up `syscall`
 
@@ -82,11 +84,11 @@ efer |= EFER_SCE;
 write_msr(MSR_EFER, efer);
 ```
 
-`EFER` is the same Extended Feature Enable Register we used to turn on long mode, and again for the NX bit. Bit 0 is `SCE`, System Call Extensions. Until it is set, `syscall` is an invalid opcode, and a program that tries it gets a `#UD`.
+`EFER` is the same Extended Feature Enable Register we used to turn on long mode, and again for the NX bit. Bit 0 is `SCE`, System Call Extensions. Until it is set, `syscall` is an invalid opcode, and trying it raises a `#UD`.
 
 ### The Segments: STAR
 
-Next, the CPU needs to know which segments to load on the way in and on the way out. Both answers live in one MSR, `STAR`:
+Next, the CPU needs to know which segments to load on the way in and on the way out. Both answers live in one MSR, `STAR` (the SYSCALL Target Address Register, a name from the 32-bit days, when it also held the entry point):
 
 ```
  63          48 47          32 31                       0
@@ -149,7 +151,7 @@ write_msr(MSR_LSTAR, (uint64_t)syscall_entry);
 
 ### The Flag Mask: FMASK
 
-The last MSR decides which bits of `rflags` get cleared on entry. Whatever bit is set in `FMASK`, the CPU clears in `rflags` right after saving the old value into `r11`:
+The last MSR decides which bits of `rflags` get cleared on entry. It is called `FMASK` (the SYSCALL Flag Mask), and whatever bit is set in it, the CPU clears in `rflags` right after saving the old value into `r11`:
 
 ```c
 write_msr(MSR_FMASK, 0x100 | 0x200 | 0x400 | 0x4000 | 0x40000);
@@ -161,7 +163,7 @@ Every one of these bits is something the user program can set (with `popfq`) rig
 | --- | --- | --- |
 | 8 | `TF` (trap) | Single steps every instruction. The very first one runs while `rsp` still points at the user stack |
 | 9 | `IF` (interrupts) | An interrupt before we switch stacks would push its frame onto the user stack |
-| 10 | `DF` (direction) | Makes string instructions run *backwards*. Compiled code assumes it is clear, so our `kmemcpy` would copy the wrong way |
+| 10 | `DF` (direction) | Makes string instructions (like `rep movsb`, which copies a whole block of memory in one instruction) run *backwards*. Compiled code assumes it is clear, so our `kmemcpy` would copy the wrong way |
 | 14 | `NT` (nested task) | A leftover from hardware task switching that makes `iretq` fault |
 | 18 | `AC` (alignment check) | In ring 0, this is the SMAP override. Leaving it set would switch SMAP off for the whole syscall |
 
@@ -197,7 +199,7 @@ syscall_entry:
 
 We have seen these three lines before, when we built `cpu_local`, so this is only a quick reminder. `swapgs` swaps the user's GS base with the kernel's, making `gs` point at `cpu_local`.
 
-We then park the user's `rsp` at offset 8 of that struct, and load the current thread's kernel stack from offset 0. The scheduler updates offset 0 on every context switch (along with `rsp0` in the TSS), meaning `gs:[0]` always holds the top of the running thread's kernel stack.
+We then park the user's `rsp` at offset 8 of that struct, and load the current thread's kernel stack from offset 0. (A thread is one running stream of a program's code, with its own registers and its own kernel stack. We build them in Chapter 14.) The scheduler updates offset 0 on every context switch (along with `rsp0` in the TSS), meaning `gs:[0]` always holds the top of the running thread's kernel stack.
 
 From the fourth instruction on, we are on a stack we trust.
 
@@ -251,7 +253,7 @@ A syscall has no error code. It gets a zero. The vector number is a fake as well
 >[!NOTE]
 >Fun fact! `0x80` is a nod to `int 0x80`, the old Linux syscall vector from earlier in this chapter. To this day, 64-bit Linux still supports `int 0x80` for running old 32-bit programs.
 
-Finally, the general purpose registers, in the same order Chapter 6's interrupt stub pushes them:
+Finally, the general purpose registers (GPRs), in the same order Chapter 6's interrupt stub pushes them:
 
 ```asm
 push rax
@@ -264,7 +266,7 @@ push r15
 At this point, `rsp` points at a complete, valid `cpu_context_t`. In total, we pushed 5 values for the iret frame, 2 for the metadata and 15 registers, for 22 values, or 176 bytes. Keep that number in mind for the next section.
 
 >[!IMPORTANT]
->Notice that `rcx` and `r11` get saved twice: once inside the iret frame (as `iret_rip` and `iret_flags`) and once as plain registers. The plain copies are useless, since `syscall` already overwrote the user's real `rcx` and `r11` before we got here. They are pushed anyway, only so the layout matches `cpu_context_t` field for field. This is also why every syscall ABI on x86-64 (GatOS's included) says that `rcx` and `r11` are destroyed by a syscall. They really are, by the CPU itself.
+>Notice that `rcx` and `r11` get saved twice: once inside the iret frame (as `iret_rip` and `iret_flags`) and once as plain registers. The plain copies are useless, since `syscall` already overwrote the user's real `rcx` and `r11` before we got here. They are pushed anyway, only so the layout matches `cpu_context_t` field for field. This is also why every syscall ABI on x86-64 (GatOS's included) says that `rcx` and `r11` are destroyed by a syscall. They really are, by the CPU itself. (An ABI, or Application Binary Interface, is the set of rules for which register carries what. We define GatOS's own later in this chapter.)
 
 ### Calling into C
 
@@ -279,7 +281,7 @@ call syscall_dispatcher
 mov rsp, rbx
 ```
 
-`rdi` is the first argument register in the System V ABI, meaning the dispatcher receives `regs` pointing straight at the stack. Any change it makes to `regs->rax` (the return value) or to the iret frame ends up in the registers the program gets back.
+`rdi` is the first argument register in the System V ABI (the same System V whose calling convention we met in Chapter 3), meaning the dispatcher receives `regs` pointing straight at the stack. Any change it makes to `regs->rax` (the return value) or to the iret frame ends up in the registers the program gets back.
 
 The `and rsp, -16` is there because of an ABI rule we have not needed until now. System V requires `rsp` to be a multiple of 16 right before every `call`. The `call` itself then pushes an 8 byte return address. A function therefore always starts with `rsp` 8 bytes off a 16 byte boundary. The compiler counts on that when it places local variables.
 
@@ -328,7 +330,7 @@ The syscall runs. Eventually, the kernel reaches `sysretq` with that value in `r
 
 On Intel CPUs, the check happens *before* the switch, meaning the General Protection fault fires in **ring 0**. By then, the stub has already restored the user's registers, loaded the user's `rsp` and executed `swapgs`. The kernel's fault handler starts running on a stack the user chose, with the user's GS base active.
 
-That is a full privilege escalation. And it was very real. Published in 2012 as CVE-2012-0217, it affected FreeBSD, NetBSD, Xen and Windows, among others. Linux had dodged it years earlier, by doing more or less what GatOS does.
+That is a full privilege escalation. And it was very real. Published in 2012 as CVE-2012-0217 (CVE, or Common Vulnerabilities and Exposures, is the public catalog of known security bugs), it affected FreeBSD, NetBSD, Xen (a hypervisor, the software that runs virtual machines) and Windows, among others. Linux had dodged it years earlier, by doing more or less what GatOS does.
 
 The fix is to never hand `sysretq` a non canonical address. The four instructions above check it: shifting left by 16 throws away the top 16 bits, and an arithmetic shift right by 16 fills them back in with copies of bit 47. If the result is the same as the original, the address was already canonical. For our program:
 
@@ -410,7 +412,7 @@ userspace static inline uint64_t sc1(uint64_t num, uint64_t arg1) {
 The compiler may assume that everything not listed survives untouched. The `r10` bug from the previous section broke that assumption. There are `sc0` through `sc3` variants for zero to three arguments, and functions like `write` or `mmap` in `ulibc` are thin wrappers around them.
 
 >[!NOTE]
->Linux uses the same registers, plus `r10`, `r8` and `r9` for arguments 4 to 6. The odd one out is `r10`, which replaces the `rcx` a normal function call would use for argument 4. You already know why: `syscall` destroys `rcx`. GatOS never needs more than three arguments. It stops at `rdx`.
+>Linux uses the same registers, plus `r10`, `r8` and `r9` for arguments 4 to 6. The odd one out is `r10`, which replaces the `rcx` a normal function call would use for argument 4. You already know why, since `syscall` destroys `rcx`. GatOS never needs more than three arguments. It stops at `rdx`.
 
 ## The Dispatcher
 
@@ -438,7 +440,7 @@ void syscall_dispatcher(cpu_context_t* regs) {
 }
 ```
 
-The arguments are read straight out of the saved registers (`regs->rdi`, `regs->rsi`, `regs->rdx`). Results go into `regs->rax`, and the stub pops that into the real `rax` on the way out. A syscall number the kernel does not know is not treated as an error code. The thread that made it gets killed on the spot, since a program sending garbage syscall numbers is broken beyond saving.
+The arguments are read straight out of the saved registers (`regs->rdi`, `regs->rsi`, `regs->rdx`). Results go into `regs->rax`, and the stub pops that into the real `rax` on the way out. If the kernel does not recognize the syscall number, it does not bother returning an error code. It kills the thread on the spot, since sending garbage syscall numbers means the program is broken beyond saving.
 
 Remember that interrupts are off for the whole syscall. So how does a syscall like `SYS_SLEEP_MS` ever give the CPU to someone else? It calls `sched_sleep`, which ends up in `sched_yield`, which is just this:
 
@@ -469,7 +471,7 @@ case SYS_WRITE: {
 
 Now imagine a program that calls `write` with `buf = 0xFFFFFFFF80000000` (the start of the kernel image) and `len = 65536`. The kernel reads its own memory (it is allowed to) and prints it on the program's screen.
 
-Kernel code, kernel data, the contents of other processes' pages through the physmap, whatever the attacker likes. The `read` direction is even worse: a program could ask the kernel to write keyboard input *into* kernel memory, over a function pointer of its choosing.
+Kernel code, kernel data, the contents of other processes' pages through the physmap, whatever the attacker likes. The `read` direction is even worse, because a program could ask the kernel to write keyboard input *into* kernel memory, over a function pointer of its choosing.
 
 This attack has a name. The kernel is a **confused deputy**: it holds a privilege (access to all of memory) that it uses on behalf of someone who does not hold it, without checking whether that someone should be allowed to.
 
@@ -503,7 +505,7 @@ The copy itself is wrapped in `smap_allow` and `smap_deny`, the `stac` and `clac
 
 The loop is the interesting part. Why copy in 1 KiB chunks, re-checking each one, instead of checking the whole buffer once and copying it in one go?
 
-Because a check is only as good as the moment it is made. If the kernel checks a buffer and then does anything at all before using it, the answer may already be stale. Another thread of the same process could `munmap` the buffer in between.
+Because a check is only as good as the moment it is made. If the kernel checks a buffer and then does anything at all before using it, the answer may already be stale. Another thread of the same process could `munmap` the buffer (give it back, with a syscall we will see shortly) in between.
 
 The kernel would then copy from (or into) memory that is no longer the program's. Even worse, the freed pages could have already been handed to someone else. This is a classic bug class, called **time of check to time of use** (TOCTOU).
 
@@ -549,13 +551,13 @@ case SYS_WRITE: {
 }
 ```
 
-We first reject the obviously wrong cases (a null buffer, zero bytes, or a thread with no process behind it) with a return value of `-1`, and cap a single write at 64 KiB. A program that wants to print more simply calls `write` again, and no single write can keep the kernel busy for long.
+We first reject the obviously wrong cases (a null buffer, zero bytes, or a thread with no process behind it) with a return value of `-1`, and cap a single write at 64 KiB. To print more, a program simply calls `write` again, and no single write can keep the kernel busy for long.
 
-The data then goes through a 4 KiB buffer on the kernel stack, one block at a time. Each block is copied in with `copy_user` and handed to the TTY. The kernel never prints straight out of user memory. SMAP is only ever open for one chunk of `copy_user` at a time.
+The data then goes through a 4 KiB buffer on the kernel stack, one block at a time. Each block is copied in with `copy_user` and handed to the TTY (the terminal a program is attached to, with its own screen and keyboard input, which Chapter 13 builds). The kernel never prints straight out of user memory. SMAP is only ever open for one chunk of `copy_user` at a time.
 
 `tty_lock_output` makes the process the owner of its TTY's output for the whole write. Without it, two threads printing at once could interleave their 4 KiB blocks, and a long line from one thread would come out with the other's text in the middle of it. Chapter 13 covers how the ownership works.
 
-If `copy_user` fails, the program passed us a bad pointer. We let go of the TTY and kill the thread. There is no error code to return here, since a program that passes garbage to `write` is not going to handle an error from `write` gracefully either.
+If `copy_user` fails, the program passed us a bad pointer. We let go of the TTY and kill the thread. There is no error code to return here, since if a program passes garbage to `write`, it is not going to handle an error from `write` gracefully either.
 
 ### SYS_READ
 
@@ -579,7 +581,7 @@ case SYS_READ: {
 }
 ```
 
-The mirror image, with one twist. `tty_read` can block for a very long time (until the user presses Enter). Before waiting, we check the buffer once up front with `vmm_check_buffer`. A program passing a bad buffer gets `-1` immediately, instead of sitting through a whole line of typing before being killed.
+The mirror image, with one twist. `tty_read` can block for a very long time (until the user presses Enter). Before waiting, we check the buffer once up front with `vmm_check_buffer`. If the buffer is bad, the program gets `-1` immediately, instead of sitting through a whole line of typing before being killed.
 
 That early check does not replace the one in `copy_user`. While we sat in `tty_read`, the program had plenty of time to unmap the buffer. `copy_user` checks it again right before copying. This is the TOCTOU problem from the previous section in its purest form. If the second check fails, the thread is killed, taking the line it read along with it.
 
@@ -608,7 +610,7 @@ This is how userspace gets memory. The `ulibc` heap gets all of its arenas throu
 
 The second check rejects mappings that are both writable and executable. This rule is called **W^X** (write XOR execute). The NX bit is what lets the CPU enforce it. If a program could map memory that is both, then any bug that lets an attacker write data into it (say, an overflowing buffer) immediately becomes a bug that lets the attacker run code. With W^X, memory is either data or code, never both.
 
-When `addr` is given, `vmm_alloc_at` checks that the whole range fits in the process's allocatable space, and that space never includes the kernel half. A program asking for a mapping at a kernel address simply gets `-1`.
+When `addr` is given, `vmm_alloc_at` checks that the whole range fits in the process's allocatable space, and that space never includes the kernel half. If a program asks for a mapping at a kernel address, it simply gets `-1`.
 
 `SYS_MUNMAP` hands the address to `vmm_free` and returns `0` on success, or `-1` if there was nothing mapped there. It used to return `0` no matter what, which is a small lie, but a lie nonetheless. The same pass also fixed `SYS_YIELD` and `SYS_SLEEP_MS`. Neither set `regs->rax` at all, and the program got back whatever was in `rax` when it entered: the syscall number itself.
 
@@ -634,13 +636,13 @@ The check refuses anything at or above `0x0000800000000000`. That covers two pro
 
 The remaining syscalls are short. `SYS_EXIT` kills the current thread. `SYS_TIME_NS` returns the uptime in nanoseconds, straight from the calibrated TSC. `SYS_TTY_CTRL` is a small grab bag of terminal commands (clear the screen, get its size, switch between line and raw input), which will make sense once Chapter 13 introduces TTYs properly.
 
-`SYS_POWEROFF` and `SYS_REBOOT` do what they say, and they do it for anyone who asks. There is no notion of users or permissions in GatOS. Any program can turn the machine off. It's a hobby kernel, after all.
+`SYS_POWEROFF` and `SYS_REBOOT` do what they say, and they do it for anyone who asks. There is no notion of users or permissions in GatOS. Any program can turn the machine off. It's a hobby kernel, after all, so don't bash me for it.
 
 ## The PS/2 Controller
 
 Programs can talk to the kernel now. The other half of this chapter is about the user talking to the programs. That starts with the keyboard.
 
-Almost every keyboard you can buy today is a USB keyboard, and Chapter 12 will deal with those properly. USB, however, is an enormous amount of work (a PCI driver, a host controller driver, a whole protocol stack) before the first keypress arrives. Luckily, there is a much older and much simpler way in, and practically every PC still supports it: the **PS/2 controller**.
+Almost every keyboard you can buy today is a USB (Universal Serial Bus) keyboard, and Chapter 12 will deal with those properly. USB, however, is an enormous amount of work (a PCI driver, a host controller driver, a whole protocol stack) before the first keypress arrives. Luckily, there is a much older and much simpler way in, and practically every PC still supports it: the **PS/2 controller**.
 
 The original IBM PC/AT (1984) had a small Intel 8042 microcontroller on its motherboard, whose job was to talk to the keyboard over a serial line and hand the CPU one byte at a time.
 
@@ -684,9 +686,9 @@ bool i8042_wait_write(void) {
 }
 ```
 
-`wait_status` polls the status register every 100 microseconds until the bits under `mask` look like `want`, or until it runs out of time. Reading waits for "output full" to be set, writing waits for "input full" to be clear. The default timeout, `I8042_TIMEOUT_US`, is 100 ms. For this chip, that is an eternity. A controller that has not answered by then is not going to.
+`wait_status` polls the status register every 100 microseconds until the bits under `mask` look like `want`, or until it runs out of time. Reading waits for "output full" to be set, writing waits for "input full" to be clear. The default timeout, `I8042_TIMEOUT_US`, is 100 ms. For this chip, that is an eternity. If the controller has not answered by then, it is not going to.
 
-The timeout matters more than it seems. Some machines have no PS/2 controller at all, and reading a status port with nothing behind it usually returns `0xFF`, with every bit set. Without a timeout, `i8042_wait_write` would spin forever waiting for "input full" to clear. The boot would hang right there.
+The timeout matters. Some machines have no PS/2 controller at all, and reading a status port with nothing behind it usually returns `0xFF`, with every bit set. Without a timeout, `i8042_wait_write` would spin forever waiting for "input full" to clear. The boot would hang right there.
 
 On top of the waits sit three tiny helpers: `i8042_write_command` waits and writes to `0x64`, `i8042_write_data` waits and writes to `0x60`, and `i8042_read_data` waits and reads from `0x60` (returning `0` if nothing ever arrives).
 
@@ -764,7 +766,7 @@ i8042_read_data(); // ACK
 
 With the controller ready, we turn port 1 back on (`0xAE`) and start talking to the keyboard itself. Writing to `0x60` with no command in front of it sends the byte straight through to the device on port 1.
 
-`0xFF` tells the keyboard to reset. It answers in two steps: `0xFA` (ACK, "I got your command"), then, after running its own self-test, `0xAA` for success (or `0xFC` for failure). That self-test is called **BAT**, the Basic Assurance Test.
+`0xFF` tells the keyboard to reset. It answers in two steps: `0xFA` (ACK, short for acknowledge, "I got your command"), then, after running its own self-test, `0xAA` for success (or `0xFC` for failure). That self-test is called **BAT**, the Basic Assurance Test.
 
 The second wait has its own timeout, `I8042_BAT_US`. A full second. A real keyboard can take 500 to 750 ms to finish BAT, while the old code waited the usual 100 ms. On a real keyboard, the read timed out and the `0xAA` arrived later, where the next step would read it as the ACK for `0xF4`. QEMU's keyboard answers instantly. Only real hardware ever noticed.
 
@@ -1131,7 +1133,7 @@ if (active_tty) {
 
 Printable characters go through `keycode_to_ascii` and into the TTY's input buffer, one at a time. Backspace becomes `'\b'`, which the TTY's line editing turns into "delete the last character" (Chapter 13).
 
-The arrow keys are a bit special. There is no ASCII character for "up". For decades, terminals have sent a short **escape sequence** instead: the Escape character (`0x1B`), then `[`, then a letter (`A` for up, `B` down, `C` right, `D` left). These are the VT100 conventions, from DEC's terminals of the late 1970s, and every terminal emulator today still speaks them. `arrow_final` picks the letter.
+The arrow keys are a bit special. There is no ASCII character for "up". For decades, terminals have sent a short **escape sequence** instead: the Escape character (`0x1B`), then `[`, then a letter (`A` for up, `B` down, `C` right, `D` left). These are the VT100 conventions, from the terminals DEC (Digital Equipment Corporation) made in the late 1970s, and every terminal emulator today still speaks them. `arrow_final` picks the letter.
 
 They are only sent when the TTY is in **raw mode**, which programs like games and editors switch on to get every key as it is pressed. In the normal line mode (type a line, press Enter), arrow keys would just dump strange characters into the line. They are left out.
 
@@ -1171,10 +1173,10 @@ intr_on();
 
 The keyboard comes up after the timers, because the PS/2 waits sleep with `sleep_us`, and that needs the calibrated clock. `keyboard_init` brings up the controller, resets the keyboard and drains the buffer. Only then do we register the handler on vector 33 and unmask I/O APIC pin 1, in that order, since the first interrupt has to find a handler waiting for it.
 
-`apic_init` had already pointed pin 1 at vector 33, with any polarity and trigger overrides the MADT asked for. (Bootstrap used to route the pin a second time here, with the override flags dropped. That line is gone.)
+`apic_init` had already pointed pin 1 at vector 33, with any polarity and trigger overrides the MADT asked for.
 
-Interrupts are still off globally at this point. They only come on with `intr_on()` at the very end of bootstrap, after the scheduler is ready. That is why the drain matters: any byte that shows up before the pin is unmasked would otherwise hold the line high forever.
+Interrupts are still off globally at this point. They only come on with `intr_on()` at the very end of bootstrap, after the scheduler is ready. If a byte showed up before the pin was unmasked, it would hold the line high forever, which is why the drain matters.
 
 Each step builds on the one before. Chapter 9's GDT order makes `STAR`'s arithmetic work, and its `cpu_local` gives the stub a kernel stack. `vmm_check_buffer` and SMAP let `copy_user` take user pointers without trusting them. Chapter 10's calibrated timer gives the PS/2 driver its timeouts, and its I/O APIC routes the keyboard's interrupt to our handler. Finally, the input hub gives every keypress a destination, whichever keyboard it came from.
 
-At this point, a program can ask the kernel to print text, give it memory and read a line of input, and the user can type that line on a PS/2 keyboard. In the next chapter, we go after the keyboard you are most likely using right now: the USB one. That means PCI, a host controller called xHCI, and a lot more than four MSRs.
+At this point, a program can ask the kernel to print text, give it memory and read a line of input, and the user can type that line on a PS/2 keyboard. In the next chapter, we go after the USB keyboard, which is most likely the one you are using right now. That means PCI, a host controller called xHCI (the eXtensible Host Controller Interface), and a lot more than four MSRs.
