@@ -554,3 +554,450 @@ So the conversation with the controller is always the same. We fill in an input 
 >[!NOTE]
 >This split exists so the controller can refuse a request without leaving a half-applied mess behind. If a command fails, the device context is left exactly as it was.
 
+## Bringing the Controller Up
+
+We now know enough to read `xhci_init`. Once the registers are found, it has to take the controller away from the firmware, reset it, give it its data structures and start it.
+
+### Taking It from the Firmware
+
+This is where the lie from the start of this chapter ends. The firmware has been running this controller since power on, pretending your USB keyboard is a PS/2 one, and we have to politely ask it to stop.
+
+xHCI has a list of **extended capabilities** inside BAR0, working just like PCI's capability list. One of them is **USB Legacy Support**. It holds two semaphore bits, one owned by the BIOS and one owned by the OS. Setting the OS bit makes the firmware's code run, finish what it was doing and clear the BIOS bit:
+
+```c
+volatile uint32_t *reg = (volatile uint32_t *)cap;
+*reg |= LEG_OS_SEM;
+for (int j = 0; j < 1000; j++) {
+    if (!(*reg & LEG_BIOS_SEM)) break;
+    sleep_ms(1);
+}
+if (*reg & LEG_BIOS_SEM) {
+    LOGF("[XHCI] BIOS never let go, taking the controller anyway\n");
+    *reg &= ~LEG_BIOS_SEM;
+}
+
+// Turn off every SMI source (bits 0, 4, 13-15) and ack the pending ones (29-31)
+volatile uint32_t *ctl = (volatile uint32_t *)(cap + 4);
+*ctl = (*ctl & ~((1u << 0) | (1u << 4) | (7u << 13))) | (7u << 29);
+```
+
+The firmware's emulation runs in **System Management Mode** (SMM), a special CPU mode that is invisible to the OS. When certain hardware events trigger a System Management Interrupt (SMI), the CPU drops whatever it was doing (our kernel included), runs firmware code and comes back as if nothing happened. The second register controls which xHCI events trigger one. We turn all of them off.
+
+The old code only cleared bits 0 to 4. That left three SMI sources armed (on changes to the semaphores, on writes to the PCI command register and on writes to the BARs). It also never acknowledged pending SMI events, and it simply moved on when a buggy BIOS refused to let go. Linux takes the controller anyway in that case and says so in the log. GatOS now does the same.
+
+>[!NOTE]
+>The four Intel-only lines at the top of `bios_handoff` are about the same history. On some Intel chipsets, every port is wired to both an EHCI and an xHCI controller, starting out routed to EHCI. Those writes reroute every port to xHCI, following what Linux does.
+
+### Reset and Setup
+
+The rest of the bring-up is mostly writing addresses into registers, in the order the spec asks for:
+
+```c
+bios_handoff(hc, pci);
+if (!reset_hc(hc)) {
+    // ...
+}
+
+hc->dcbaa = dma_alloc(hc, align_up((hc->slots + 1) * 8, 64), &hc->dcbaa_phys);
+uint32_t scratches = HCS2_SCRATCH(cr32(hc, XHCI_HCSPARAMS2));
+if (scratches) {
+    uint64_t spa;
+    uint64_t *spa_buf = dma_alloc(hc, scratches * 8, &spa);
+    for (uint32_t j = 0; j < scratches; j++) dma_alloc(hc, PAGE_SIZE, &spa_buf[j]);
+    hc->dcbaa[0] = spa;
+}
+
+ow32(hc, XHCI_CONFIG, hc->slots & 0xFF);
+ow64(hc, XHCI_DCBAAP_LO, hc->dcbaa_phys);
+ring_init(hc, &hc->cmd, RING_SZ);
+ow64(hc, XHCI_CRCR_LO, (hc->cmd.phys & ~0x3F) | hc->cmd.cyc);
+evt_init(hc);
+
+start_hc(hc);
+```
+
+**What's happening here:**
+* `reset_hc` clears the Run/Stop bit, waits for the controller to report itself halted, then sets the reset bit and waits for it to clear. The controller also has a "Controller Not Ready" bit. Nothing else may be written until that one is clear too.
+* The DCBAA has one entry per slot, plus entry 0. Slot numbers start at 1, leaving entry 0 free. The spec reuses it for the **scratchpad**, a set of pages some controllers ask the OS for, to use as their own private memory. They are never touched by the OS. We just allocate as many as the controller asks for and hand them over.
+* `XHCI_CONFIG` says how many slots we will use (all of them). `DCBAAP` gets the array's physical address.
+* The command ring's address goes into `CRCR`, together with our starting cycle bit.
+* `evt_init` builds the event ring and its one-entry ERST, then writes them into interrupter 0's registers and enables interrupts on it. The ERST's address goes in last, since writing it is what switches the ring on. (The old code wrote it before the dequeue pointer, which is the wrong order in the spec's own list of steps.)
+* `start_hc` sets Run/Stop along with the interrupt enable bit, then waits for the controller to leave the halted state.
+
+From this point on, the controller is running, watching its ports and waiting for us to ring a doorbell.
+
+## Enumerating a Device
+
+A device that was just plugged in has no address, no slot and no configuration, and the only thing it answers to is endpoint 0 at the default address 0. Turning it into a working keyboard is called **enumeration**. This is the job of `enum_dev`, the longest function in the driver by far, and we will walk through its steps without dwelling on every single field it fills in.
+
+### Resetting the Port
+
+Each root hub port has a `PORTSC` register (port status and control). Bit 0, Current Connect Status, says whether something is plugged in. When `xhci_init` finds a connected port, it first **resets** it:
+
+```c
+static bool reset_port(xhci_hc_t *hc, uint8_t p) {
+    uint32_t sc = or32(hc, XHCI_PORTSC(p));
+    uint32_t safe_sc = sc & 0x0E00C200;
+    ow32(hc, XHCI_PORTSC(p), safe_sc | PORT_RW1C);
+    ow32(hc, XHCI_PORTSC(p), safe_sc | PORT_PR);
+    // ... wait for Port Reset Change
+}
+```
+
+The reset puts the device into its default state and makes the port negotiate a speed with it, which the controller then reports in bits 10 to 13 of `PORTSC`. This speed matters for almost every step after this one.
+
+The odd-looking mask is there because `PORTSC` is a minefield. Some bits are plain read/write. Some are "write 1 to clear", where writing back a 1 we just read would clear a status change we never handled. One of them, bit 1, *disables the port* when we write a 1 to it, while reading as 1 on every working port.
+
+This is why we never write back what we read. We keep only the few bits that are safe to preserve (port power, the indicator bits and the wake enables), then add the bits we mean to set.
+
+### Getting a Slot and an Address
+
+Next, we ask the controller for a slot with an **Enable Slot** command, and its completion event carries the slot number it picked. We allocate a page for the device's output context and put its physical address into the DCBAA at that slot, then set up a transfer ring for endpoint 0.
+
+The **Address Device** command comes next. It takes an input context with two add flags set (`c->add = 3`, the slot context and endpoint 0):
+
+```c
+slot_ctx_t *sc = get_slot(hc, in);
+sc->dw0 = SLOT_SPD(spd) | SLOT_CTX_ENT(1) | (route_string & 0xFFFFF);
+sc->dw1 = SLOT_PORT(root_hub_port);
+// ...
+ep_ctx_t *e0 = get_ep(hc, in, 0);
+uint16_t mps = get_mps(spd);
+e0->dw1 = EP_CERR(3) | EP_TYPE(EP_CTRL) | EP_PKT(mps);
+e0->deq_lo = (uint32_t)s->ep0.phys | EP_DCS;
+e0->deq_hi = (uint32_t)(s->ep0.phys >> 32);
+```
+
+The slot context says how fast the device is and which root port it hangs off, plus a route string (more on that in the hubs section). The endpoint context says this is a control endpoint, how big its packets are and where its transfer ring starts, with the ring's starting cycle bit (`EP_DCS`) tucked into bit 0 of that address since ring addresses are always aligned anyway.
+
+When the controller runs Address Device, it picks a USB address on its own and sends the device a `SET_ADDRESS` request. On older controllers, the OS had to do that part itself. From here on, we never see the USB address at all. We only ever talk about the slot.
+
+The command has a flag, BSR (Block Set Address Request), that tells the controller to skip the `SET_ADDRESS`. It exists for a few ancient devices that want their descriptor read before they get an address, and it leaves the slot in a halfway state the spec calls Default. GatOS used to set it for every USB 3 device, under a comment about hubs. A slot in the Default state refuses Configure Endpoint, so no USB 3 keyboard could ever have finished enumerating. I only caught this with the spec open next to the code. A USB 3 storage device on QEMU now reaches the Addressed state like everything else.
+
+The maximum packet size of endpoint 0 is a guess at this point. Low, high and SuperSpeed devices only allow one size each (8, 64 and 512 bytes), but a full speed device can pick 8, 16, 32 or 64, and `get_mps` guesses 64. So the very first thing we ask for is just the first 8 bytes of the device descriptor, whose last byte, `bMaxPacketSize0`, holds the real value. If the guess was wrong, an **Evaluate Context** command fixes endpoint 0's context, and only then do we read all 18 bytes.
+
+The old code asked for all 18 bytes right away. A full speed device with 8-byte packets would send its first 8 bytes and stop, since the controller took a packet shorter than 64 bytes to mean "that is all". The request still reported 18 bytes, though, and the rest of the buffer was whatever happened to be in it.
+
+### A Control Transfer in TRBs
+
+That first request is also our first control transfer. Its three stages become three TRBs:
+
+```c
+uint32_t trt = req->wLength ? (in ? 3 << 16 : 2 << 16) : 0;
+prepare_wait(hc, TRB_EV_XFER, s->id, 1);
+enq(&s->ep0, RING_SZ, d0, d1, 8, TRB_TYPE(TRB_SETUP) | TRB_IDT | trt);
+if (req->wLength) enq(&s->ep0, RING_SZ, (uint32_t)buf, (uint32_t)(buf >> 32), req->wLength, TRB_TYPE(TRB_DATA) | (in ? TRB_DIR_IN : 0));
+enq(&s->ep0, RING_SZ, 0, 0, 0, TRB_TYPE(TRB_STATUS) | TRB_IOC | (in && req->wLength ? 0 : TRB_DIR_IN));
+dbw(hc, s->id, 1);
+```
+
+**What's happening here:**
+* The **Setup Stage** TRB carries the 8-byte setup packet itself, in `dw0` and `dw1` instead of a pointer. That is what `TRB_IDT` (Immediate Data) means. The `trt` field tells the controller whether a data stage follows (and in which direction).
+* The **Data Stage** TRB, when there is one, points at a DMA buffer for the data.
+* The **Status Stage** TRB goes the opposite way from the data. With no data stage, it is always IN. Its `TRB_IOC` (Interrupt On Completion) bit asks the controller to post an event once the whole transfer is done.
+* Ringing the device's doorbell with `1` means "endpoint 0 has work".
+
+The buffer is `hc->scratch`, a single page per controller that every descriptor request reads into. (It has nothing to do with the scratchpad from earlier, despite the name.)
+
+### Finding the Keyboard
+
+With endpoint 0 working, we read the configuration descriptor, which takes two requests since we cannot know its full length in advance. The first one asks for only the first 9 bytes, whose `wTotalLength` says how long the whole thing is. The second one asks for all of it.
+
+`parse_cfg` then walks the buffer, one descriptor at a time, using the length byte at the start of each one to find the next. It remembers whether the last interface it saw was a boot keyboard. The first interrupt IN endpoint it finds after one is the endpoint we want:
+
+```c
+} else if (buf[p + 1] == USB_DESC_INTERFACE) {
+    usb_interface_desc_t *id = (void *)(buf + p);
+    is_kbd = id->bInterfaceClass == USB_CLASS_HID && id->bInterfaceSubClass == USB_HID_SUBCLASS_BOOT &&
+             id->bInterfaceProtocol == USB_HID_PROTOCOL_KEYBOARD;
+    iface = id->bInterfaceNumber;
+} else if (buf[p + 1] == USB_DESC_ENDPOINT) {
+    usb_endpoint_desc_t *ed = (void *)(buf + p);
+    if (is_kbd && (ed->bEndpointAddress & USB_EP_DIR_IN) && (ed->bmAttributes & 3) == USB_EP_TYPE_INTERRUPT) {
+        // ... remember the endpoint
+        return true;
+    }
+}
+```
+
+The subclass check is new. The HID spec only defines the protocol field for boot interfaces. A non-boot interface that happened to have a 1 there would have been taken for a keyboard, only to refuse our request to switch to boot protocol.
+
+### Configuring the Endpoint
+
+Once the keyboard's interface and endpoint are known, three things are left. A **Configure Endpoint** command tells the controller about the interrupt endpoint and gives it its own transfer ring. Then we send `SET_CONFIGURATION` to switch the device on. The order matters, since the spec says that sending `SET_CONFIGURATION` after a failed Configure Endpoint leads to undefined behavior (GatOS used to do it the other way around). Finally, two HID requests go to the keyboard's interface. `SET_PROTOCOL` switches it to the boot protocol. `SET_IDLE` with a rate of 0 tells it to only send a report when something changes.
+
+The endpoint context for the interrupt endpoint has one field worth a closer look, the polling interval. The endpoint descriptor's `bInterval` is in milliseconds for full and low speed devices, but in powers of two of 125 µs "microframes" for faster ones, while xHCI always wants a power of two of microframes. `enum_dev` converts the first kind:
+
+```c
+if (spd == SPD_FS || spd == SPD_LS) {
+    uint8_t b = s->ep_ival;
+    if (b == 0) b = 1;
+    uint8_t msb = 0;
+    while (b > 1) { msb++; b >>= 1; }
+    iv = msb + 3;
+} else {
+    iv = s->ep_ival ? s->ep_ival - 1 : 0;
+}
+```
+
+A full speed keyboard asking for 10 ms gives `msb = 3` and `iv = 6`. 2⁶ microframes is 8 ms. Rounding down is fine here, since polling a little faster than asked never hurts. The `+ 3` is the conversion itself, because one millisecond is 8 = 2³ microframes.
+
+The device is now fully set up. To actually receive a report, we queue a Normal TRB on the interrupt endpoint's ring, pointing at an 8-byte buffer, and ring its doorbell:
+
+```c
+static void arm_int(xhci_hc_t *hc, xhci_slot_t *s) {
+    enq(&s->intr, RING_SZ, (uint32_t)s->hid_phys, (uint32_t)(s->hid_phys >> 32), 8, TRB_TYPE(TRB_NORMAL) | TRB_IOC | TRB_INTR(0));
+    dbw(hc, s->id, s->ep_idx);
+}
+```
+
+The controller will now poll the keyboard on its own, every 8 ms, for as long as it takes. The moment a key goes down, the report lands in our buffer and a transfer event lands on the event ring. Every time we handle one, we call `arm_int` again to queue the next.
+
+## Waiting for the Controller
+
+Every command and control transfer above ends with waiting for an event. GatOS waits in two different ways, depending on when it is asked.
+
+`xhci_init` runs during bootstrap, well before the scheduler exists (and before interrupts are even on). At that point, `wait_ev` just polls the event ring in a loop with `wait_ev_poll`, until the event it wants shows up or a timeout passes. Hotplug happens later, though, in a thread (we will meet threads properly in Chapter 14). Spinning there would waste the CPU on a few milliseconds of USB traffic.
+
+Once the scheduler is running, the waiting thread marks itself blocked and yields instead, and the MSI handler wakes it back up when the event it was waiting for arrives.
+
+The handoff between the two sides goes through a small **completion** structure. One exists for commands and one for transfers:
+
+```c
+typedef struct {
+    volatile int  done;
+    trb_t         result;
+    thread_t     *waiter;
+    uint8_t       slot, ep; // which transfer we are waiting on (0, 0 for commands)
+} xhci_completion_t;
+```
+
+`prepare_wait` clears it right before the doorbell is rung, while the interrupt handler's `proc_evts` fills it in. If the event arrives before the thread gets around to blocking, `done` is already set. In that case, `wait_ev` never sleeps at all. Clearing it *before* ringing the doorbell is what makes that safe. Clearing it after could wipe out an event that had already arrived.
+
+### Whose Event Is It?
+
+The `slot` and `ep` fields are new. They fix a bug that only shows up when two things happen at once.
+
+Originally, a control transfer accepted the next transfer event that nobody else claimed, from any device. Usually that was the right one, since the driver only runs one control transfer at a time. But it is not the only thing producing transfer events. Pressing Caps Lock makes the interrupt handler send a `SET_REPORT` to the keyboard to update its LEDs.
+
+The LED update is a control transfer too, ending in an event of its own. If you pressed Caps Lock while a second keyboard was being enumerated, the LED update's event could complete the *other* device's request. The enumeration would then carry on reading a descriptor that had not arrived yet.
+
+The polling path had the same problem with hubs, whose status reports are transfer events too. Now every control transfer records which slot and endpoint it is waiting on. Only an event from that slot's endpoint 0 completes it:
+
+```c
+// Only the transfer someone is actually waiting on, LED updates complete into the void
+if (!handled && slot_id == hc->xfer_comp.slot && ev_ep == hc->xfer_comp.ep)
+    complete(&hc->xfer_comp, ev);
+```
+
+### The Interrupt Handler
+
+The MSI handler itself is short. It drains the event ring and sorts each event by type:
+
+* A **Command Completion** event fills in the command completion and wakes whoever is waiting on it.
+* A **Transfer** event from a keyboard's interrupt endpoint is a fresh report. We decode it, then call `arm_int` to queue the next one. From a hub's interrupt endpoint, it means a port changed. We set a bit for the hotplug thread and wake it. If either one carries an error code, the endpoint has halted, and the hotplug thread gets to fix it (more on that below). Anything else is a control transfer, which goes through the check above.
+* A **Port Status Change** event means something was plugged in or pulled out of a root port. We set the port's bit and wake the hotplug thread.
+
+Once the ring is empty, we write the new dequeue pointer to `ERDP` and acknowledge the interrupt in the status register and in the interrupter's `IMAN` register. The end of `xhci_init` runs the same drain by hand, with a comment from my past self:
+
+```c
+// Author's Note: This is quite critical.
+// Drain any stale events left from enumeration
+// If IMAN IP is still set the controller won't
+// generate a new MSI for future events, blocking hotplug forever
+```
+
+The controller only sends a new MSI when its Interrupt Pending bit goes from clear to set. Enumeration at boot leaves events sitting on the ring with that bit already set. If we never acknowledge it, the controller considers us "still busy" with the first interrupt, forever.
+
+### When an Endpoint Halts
+
+Not every transfer succeeds. A device can answer a request it does not support with a **STALL**, a cable can glitch in the middle of a packet, and a device that is being unplugged fails everything it is sent. When a transfer fails like that, the controller **halts** the endpoint. It marks the endpoint context as Halted, ignores its doorbell, and leaves every TRB after the failed one sitting on the ring.
+
+The driver used to have no answer to this at all. One stalled request on endpoint 0 (a keyboard that does not support `SET_IDLE`, say, and some really do not) and every later control transfer to that device would simply time out. That includes the LED updates.
+
+Getting an endpoint going again takes two commands. **Reset Endpoint** takes it out of the Halted state, and **Set TR Dequeue Pointer** tells the controller where on the ring to pick up again. We point it at our own enqueue pointer, which skips the failed TD along with anything queued behind it:
+
+```c
+static bool recover_ep(xhci_hc_t *hc, xhci_slot_t *s, uint8_t dci, ring_t *r) {
+    if (!ep_halted(hc, s, dci)) return true;
+    if (!cmd_ep(hc, 0, 0, TRB_RESET_EP, s->id, dci)) return false;
+
+    // The failed TD (and anything queued behind it) is dead, so restart at our enqueue pointer
+    uint64_t deq = r->phys + r->enq * sizeof(trb_t);
+    return cmd_ep(hc, (uint32_t)deq | r->cyc, (uint32_t)(deq >> 32), TRB_SET_DEQ, s->id, dci);
+}
+```
+
+`ep_halted` reads the endpoint's state from the controller's output context, which is one of the few times we ever look inside it. Like the ring pointers in the endpoint context, the new dequeue pointer carries the cycle bit in bit 0, so the controller knows which lap the ring is on.
+
+`ctrl_xfer` calls this whenever a control transfer fails. To test it, I made enumeration send QEMU's keyboard a vendor request it does not understand. The request stalled and endpoint 0 recovered, and enumeration carried on to a keyboard that typed. With the recovery commented out, the very next request timed out.
+
+Interrupt endpoints are trickier, because their events arrive in the interrupt handler, which cannot wait for commands. The handler only marks the slot with `needs_reset` and wakes the hotplug thread, which runs `recover_ep` on the interrupt endpoint, sends the device a `CLEAR_FEATURE(ENDPOINT_HALT)` and arms it again.
+
+>[!NOTE]
+>`CLEAR_FEATURE(ENDPOINT_HALT)` matters even when the device did not stall. Reset Endpoint zeroes the controller's data toggle (the bit USB 2 uses to spot repeated packets), and clearing the halt zeroes the device's toggle to match.
+
+A device that is being unplugged fails every transfer until the port event arrives, which would turn this into an endless loop. After three resets in a row without a single good report, the thread gives up on the device and leaves it to the disconnect handling.
+
+## From Reports to Keypresses
+
+A boot keyboard report is 8 bytes:
+
+```c
+typedef struct {
+    uint8_t modifiers; // Bit flags: LCTRL LSHIFT LALT LGUI RCTRL RSHIFT RALT RGUI
+    uint8_t reserved;
+    uint8_t keycodes[6];
+} __attribute__((packed)) usb_hid_boot_report_t;
+```
+
+There is a big difference from PS/2 here. A PS/2 keyboard sends *events* ("A went down", "A went up"). A USB keyboard sends its *state*, meaning which modifiers are held and up to six other keys that are currently down. Holding Shift and A gives `02 00 04 00 00 00 00 00`, since `0x04` is the HID usage code for A. Letting go of both gives eight zeros.
+
+The input hub from last chapter wants events. We have to turn states into events by comparing every report with the previous one. That is `usb_kbd_feed`, which, like `keyboard_feed` for PS/2, is a pure function with no I/O in it:
+
+```c
+int usb_kbd_feed(uint8_t prev[8], const uint8_t r[8], uint8_t *locks, key_event_t *out, int max) {
+    // ...
+    // Too many keys at once, every slot reads 0x01 (ErrorRollOver). Keep the last real state
+    if (r[2] == 0x01) return 0;
+
+    uint8_t nmod = 0, c = r[0] ^ prev[0];
+    for (int i = 0; i < 8; i++) if (r[0] & (1 << i)) nmod |= mmap[i];
+
+    for (int i = 0; i < 8 && n < max; i++) {
+        if (c & (1 << i)) out[n++] = (key_event_t){ mods[i], (r[0] & (1 << i)) != 0, nmod, *locks };
+    }
+
+    // Keys in the old report but not the new one went up
+    // ...
+    // And keys in the new report but not the old one went down
+    // ...
+    kmemcpy(prev, r, 8);
+    return n;
+}
+```
+
+**What's happening here:**
+* XORing the two modifier bytes gives exactly the modifiers that changed. Each one becomes a press or a release of its own key, such as `KEY_LEFT_SHIFT`.
+* A key that was in the previous report but is missing from this one has been released. A key that is in this report but was missing from the previous one has just been pressed. Where it sits among the six slots does not matter.
+* Usage codes go through `kmap`, a table from HID usages to the same `keycode_t` values the PS/2 driver produces. From here on, the input hub cannot tell which keyboard a key came from.
+* Lock keys toggle their lock bit on the press. A USB keyboard has no typematic repeat (holding a key just keeps it in every report). The auto-repeat problem from the PS/2 driver never comes up here.
+
+The first check deals with **rollover**. When more keys are held than the report has room for, the keyboard fills all six slots with `0x01`, ErrorRollOver, meaning "I can't tell you right now". The old code treated that like any other report.
+
+Since none of the held keys appeared in it, every one of them was "released", then "pressed" again on the next real report. Mashing seven keys produced a burst of phantom releases and repeats. The HID spec says to ignore such a report and keep the last good state. This is what the early return does.
+
+The interrupt handler feeds the events to `input_handle_key`, then updates the LEDs if a lock changed:
+
+```c
+// HID wants bit 0 = Num, bit 1 = Caps, bit 2 = Scroll
+uint8_t hid_leds = ((usb_locks & LOCK_NUM) ? 1 : 0) | ((usb_locks & LOCK_CAPS) ? 2 : 0) | ((usb_locks & LOCK_SCROLL) ? 4 : 0);
+```
+
+>[!NOTE]
+>Compare this with the PS/2 LED byte from the last chapter, where Scroll Lock is bit 0 and Caps Lock is bit 2. Same three lights, opposite order.
+
+`update_leds` sends that byte as a `SET_REPORT` control transfer, built from the same three TRBs as any other. Since it runs inside the interrupt handler, it cannot wait for the result, and that result is the event the completion check above now throws away.
+
+## Hubs and Hotplug
+
+So far, every device has been plugged straight into a root port. Hubs add a layer. They are also where two of this chapter's bugs were hiding.
+
+### Route Strings
+
+When the controller sends something to a device behind a hub, it has to know the path. xHCI encodes the path in the slot context as a **route string**, 20 bits holding one 4-bit hub port number per tier, starting from the hub nearest the root. A device on port 2 of a hub that sits on root port 5 has a root port of 5 and a route string of `0x2`.
+
+If that device were another hub with a keyboard on its port 4, the keyboard would get `0x42`. A device plugged straight into a root port has a route string of 0.
+
+Building a child's route string means writing the port number into the first empty nibble:
+
+```c
+uint32_t xhci_route_child(uint32_t route, uint8_t port) {
+    for (int shift = 0; shift < 20; shift += 4) {
+        if (!(route & (0xFu << shift)))
+            return route | ((uint32_t)(port > 15 ? 15 : port) << shift);
+    }
+    return route; // five hubs deep, USB does not allow more
+}
+```
+
+Ports past 15 do not fit in a nibble. Linux caps them at 15, and so do we. Hub ports are numbered from 1, which leaves a nibble of 0 free to mean "end of route".
+
+This is where the first of the two hub bugs was. The old code only built a route string for children of USB 3 hubs. A keyboard behind any USB 2 or USB 1 hub got route string 0, and the controller thought it was plugged into the root port, where the hub itself was. Address Device then failed.
+
+I found it the way I find most of these, by reading the code to explain it and getting stuck on a sentence that did not make sense. Booting QEMU with a keyboard behind a hub (`-device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.2`) confirmed it with a Transaction Error.
+
+The hub's own slot context was also missing its **Hub** flag and its port count, both of which the controller needs before it can address anything behind the hub. `enum_dev` now sends both in a Configure Endpoint command, before it enumerates the hub's ports.
+
+### Talking to a Hub
+
+A hub is a USB device like any other, with a class of its own (9), and it gets enumerated the same way up to its configuration.
+
+After that come a few class requests of its own. A USB 3 hub first gets `SET_HUB_DEPTH`, which tells it how many hubs sit above it, so it knows which nibble of a route string belongs to it. Then we read the hub descriptor (for the number of ports), send `SET_FEATURE(PORT_POWER)` to each port, then ask every port for its status with `GET_STATUS`. Hub ports are reset with `SET_FEATURE(PORT_RESET)` instead of a `PORTSC` write, and their status tells us the device's speed. Then we recurse into `enum_dev` with the child's route string.
+
+Hubs are the one place where `SET_CONFIGURATION` still goes first. The spec wants the hub fields (the **Hub** flag, the port count and, for high speed hubs, the TT think time) in the very first Configure Endpoint, and the port count comes from the hub descriptor, which is a class request we only send to a configured hub. So a hub gets configured, then described, then handed to the controller.
+
+Every hub port also has **change bits** in its status, such as "connection changed" and "reset finished", each with its own feature selector (and USB 3 hubs moved a few of them around). They stay set until the OS clears them with `CLEAR_FEATURE`. As long as any of them is set, the hub keeps reporting that port on its own interrupt endpoint.
+
+That was the second hub bug. The boot path never cleared them. As soon as the hub's interrupt endpoint was armed, the hub reported its ports as changed. The hotplug thread saw "connection changed" with a device present, and did what it should do for a new device.
+
+The thread reset the port (knocking the working keyboard off its address) and enumerated it again into a second slot. Every port status read now goes through `hub_port_status`, which clears whatever change bits it saw.
+
+>[!NOTE]
+>For full and low speed devices behind a USB 2 hub, there is one more twist. The hub talks high speed upstream, translating for the slow device with its **Transaction Translator** (TT). The device's slot context names the hub's slot and port as its TT. This is what `tt_slot` and `tt_port` are for.
+
+### Hotplug
+
+Plugging a keyboard in after boot shows up as a Port Status Change event (for a root port) or a hub status report (for a hub port). Neither is something we want to handle inside an interrupt handler, since enumeration takes dozens of commands and transfers, each one waiting on an event that the very same handler has to deliver.
+
+Instead, the handler only sets a bit (in `pending_ports` or `pending_hub_slots`) and wakes the **hotplug worker**. That is a kernel thread that `xhci_hotplug_init` starts once the scheduler is running. The worker takes the pending bits and handles each port, then blocks again when there is nothing left:
+
+```c
+bool iflag = intr_save();
+if (!any_pending() && hotplug_thread) {
+    worker_idle = true;
+    hotplug_thread->state = T_BLOCKED;
+    intr_restore(iflag);
+    sched_yield();
+    worker_idle = false;
+} else {
+    intr_restore(iflag); // more work arrived while we were processing, loop again
+}
+```
+
+The check and the switch to blocked happen with interrupts off. Otherwise, an interrupt could set a pending bit right after we checked. We would then go to sleep on top of work.
+
+For a root port, the worker acknowledges the change bits, then looks at the connection bit. For a new connection, it waits 100 ms for the connector to settle (the USB spec calls this debouncing, since contacts bounce for a moment when they touch), then resets and enumerates the device like at boot.
+
+For a disconnection, it disables every slot hanging off that port and frees their memory. Hub ports work the same way. A disconnect there tears down every slot whose route string starts with that port, which means a hub unplugged with a keyboard behind it takes the keyboard along with it.
+
+## Putting It All Together
+
+Here is the part of `bootstrap.c` this chapter covers:
+
+```c
+// PCI and USB for external keyboards
+pci_init();
+if (xhci_init()) {
+    // ...
+}
+
+// Enable multitasking and userspace
+process_init();
+sched_init();
+xhci_hotplug_init();
+```
+
+`pci_init` only prints a line, since the scan happens inside `xhci_init` when it looks for controllers. For every controller found, `xhci_init` enables it on the bus, maps BAR0, takes it from the firmware, resets it, builds its rings and contexts and starts it.
+
+`xhci_init` then enumerates whatever is already plugged in, by polling, since there is no scheduler yet and interrupts are still off. Only after that does it register the interrupt handler, point the controller's MSI (or MSI-X) at the LAPIC, drain the events left over from enumeration and arm every keyboard's interrupt endpoint.
+
+`xhci_hotplug_init` has to wait until after `sched_init`, since the worker is a thread. From then on, the worker enumerates anything plugged in later, with waits that block instead of spinning.
+
+Each step builds on the one before. PCI's configuration space tells us where the controller is and gives us the BAR. The VMM maps it as uncacheable device memory, the same way Chapter 10 mapped the LAPIC. The PMM hands out the physically contiguous pages every ring and context lives in, while the physmap lets the driver write to them as the controller reads them through DMA.
+
+MSI lets the controller reach the LAPIC directly, without any of the I/O APIC routing we cannot do without an AML interpreter. Finally, the input hub from Chapter 11 takes the events. From there on, a key from a USB keyboard and a key from a PS/2 keyboard are the same thing.
+
+We now have two keyboards, text input, system calls and a way to route every keypress. What we still lack is a decent way to *show* things. The console has been quietly drawing every log line in this book, but we have never looked at how.
+
+In the next chapter, we finally open it up, along with the TTYs behind Alt+Tab, the line discipline that turns keypresses into lines, and the escape sequences that let a program paint the screen.
