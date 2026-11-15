@@ -4,7 +4,7 @@ Quick question before we start. What is the keyboard you are typing on right now
 
 On a laptop, the honest answer is "I have no idea". On a desktop, it is almost certainly a USB port. Either way, it is probably not the round purple PS/2 connector we spent half of the last chapter talking to. So how did GatOS read your keys in QEMU, or on any real machine you might have booted it on?
 
-The firmware lied to us. On purpose. Most PC firmware ships with something called **USB legacy support**. The firmware drives the USB keyboard itself, behind the operating system's back, while faking the PS/2 controller's ports `0x60` and `0x64` so that old software (DOS, bootloaders and hobby kernels like ours) keeps working.
+On QEMU, the answer is boring: QEMU simply emulates a PS/2 keyboard. On a real machine, the firmware lied to us. On purpose. Most PC firmware ships with something called **USB legacy support**. The firmware drives the USB keyboard itself, behind the operating system's back, while faking the PS/2 controller's ports `0x60` and `0x64` so that old software (DOS, bootloaders and hobby kernels like ours) keeps working.
 
 The fake works well enough for typing, but it was never meant to last. It is slow, it breaks in odd ways once an OS starts reconfiguring hardware, and some newer machines do not offer it at all.
 
@@ -12,9 +12,11 @@ The real way to read a USB keyboard is to talk to the USB host controller direct
 
 Before we can talk to the controller, we have to find it. Finding it means learning about **PCI**, the bus almost every device in a PC hangs off. Once we have the controller, we need just enough USB to ask a keyboard what it is, before its reports can make their way into the input hub from last chapter.
 
-I will be honest with you about the second half. xHCI, the USB 3 host controller interface, is specified in a document that is over 700 pages long. A lot of GatOS's driver is that document turned into C, field by field. Walking through every bit of every structure would make for a very long and very boring chapter (and you would forget it all by the next one).
+I will be honest with you about the second half. xHCI, the USB 3 host controller interface, is specified in a document that is well over 600 pages long. A lot of GatOS's driver is that document turned into C, field by field. Walking through every bit of every structure would make for a very long and very boring chapter (and you would forget it all by the next one).
 
 So for xHCI, we will focus on the ideas that make it tick (rings, doorbells and contexts) and on the path a single keypress takes. The rest is a matter of looking things up in the spec. The code is there whenever you need it.
+
+Bear in mind that this chapter is just as theory heavy as the infamous Chapter 2, and there is (sadly) very little I can do about that. The good news is that, unlike Chapter 2, most of what we cover here isn't needed for the chapters that follow. This chapter is about one very important driver (arguably *the* most important one in OS development), and that's about it. So give it a read, but don't get discouraged if you feel lost along the way.
 
 >[!NOTE]
 >The code for this chapter lives in [`pci.c`](/src/kernel/drivers/pci.c), [`xhci.c`](/src/kernel/drivers/xhci.c) and [`usb.h`](/src/kernel/drivers/usb.h), along with their headers.
@@ -480,7 +482,7 @@ static void enq(ring_t *r, uint32_t cnt, uint32_t d0, uint32_t d1, uint32_t d2, 
 
 Let's trace a tiny ring of 4 TRBs, with slots 0 to 2 for work and slot 3 for the Link:
 
-1. At the start, every slot reads cycle 0. Our cycle state is 1, and the controller's is also 1. Nothing is valid.
+1. At the start, every work slot reads cycle 0. Our cycle state is 1, and the controller's is also 1. Nothing is valid.
 2. We queue A, B and C into slots 0, 1 and 2, each with cycle 1. After C, `enq` gives the Link TRB cycle 1, flips our state to 0 and wraps to slot 0.
 3. The controller processes A, B and C, then reaches the Link TRB. Its cycle bit is 1, which matches. The controller jumps back to slot 0 and, because of Toggle Cycle, flips its own state to 0.
 4. At slot 0 it finds A, with cycle 1. That does not match its state of 0, so it stops. A is old news.
@@ -815,7 +817,7 @@ Not every transfer succeeds. A device can answer a request it does not support w
 
 The driver used to have no answer to this at all. One stalled request on endpoint 0 (a keyboard that does not support `SET_IDLE`, say, and some really do not) and every later control transfer to that device would simply time out. That includes the LED updates.
 
-Getting an endpoint going again takes two commands. **Reset Endpoint** takes it out of the Halted state, and **Set TR Dequeue Pointer** tells the controller where on the ring to pick up again. We point it at our own enqueue pointer, which skips the failed TD along with anything queued behind it:
+Getting an endpoint going again takes two commands. **Reset Endpoint** takes it out of the Halted state, and **Set TR Dequeue Pointer** tells the controller where on the ring to pick up again. We point it at our own enqueue pointer, which skips the failed TD (Transfer Descriptor, the TRBs that make up one transfer) along with anything queued behind it:
 
 ```c
 static bool recover_ep(xhci_hc_t *hc, xhci_slot_t *s, uint8_t dci, ring_t *r) {
@@ -1000,4 +1002,6 @@ MSI lets the controller reach the LAPIC directly, without any of the I/O APIC ro
 
 We now have two keyboards, text input, system calls and a way to route every keypress. What we still lack is a decent way to *show* things. The console has been quietly drawing every log line in this book, but we have never looked at how.
 
-In the next chapter, we finally open it up, along with the TTYs behind Alt+Tab, the line discipline that turns keypresses into lines, and the escape sequences that let a program paint the screen.
+The next chapter opens it up, along with the TTYs behind Alt+Tab, the line discipline that turns keypresses into lines, and the escape sequences that let a program paint the screen.
+
+Then, the whole architecture will click into place, as we snap in the final pieces of the kernel: a scheduler, multitasking and threads. After that, all that is left is to let real programs in through the front door, userspace, and the GatOS documentation will officially be complete. What a ride, huh?
