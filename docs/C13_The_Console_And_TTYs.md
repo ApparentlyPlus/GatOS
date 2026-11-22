@@ -1,10 +1,14 @@
 # Chapter 13: The Console and TTYs
 
-Here is a fun thing to think about. Every screenshot, every log line and every panic in this book so far was drawn by code we never actually looked at. We have been printing to the screen since Chapter 6. All we know about it is `put_pixel` and a ten line `draw_glyph`.
+Some of you will look at the title of this chapter and (justifiably) call me out. Apart from the crash console back in Chapter 6, we have barely said a word about the console, or about drawing anything on the framebuffer at all. So what gives?
 
-This chapter is where we open it up. It is a lighter one than the last two, I promise. There is no spec to wrestle with and no hardware that lies to us. Most of the code is plain C operating on plain memory. Still, there is a surprising amount of thought behind "put text on a screen", and a few of the bugs I found in it were genuinely sneaky.
+Every screenshot, every log line and every panic in this book so far was drawn by code we never actually looked at. Text has been showing up on the screen since Chapter 6, and yet all we really know about how it gets there is `put_pixel` and a ten line `draw_glyph`.
 
-Chapter 6 ended its framebuffer section by saying that the full console (double buffering, dirty tracking, UTF-8 decoding, ANSI escape processing) needs dynamic memory and would come later. We have had a heap for a while now. Time to pay that back, along with the layer on top of the console, the **TTY**. That is what Alt+Tab has been switching between all along.
+This chapter is where we open it up. It is also a lighter one than the last two, which is probably for the best. There is no spec to wrestle with and no hardware that lies to us. Most of the code is plain C operating on plain memory. Still, there is a surprising amount of thought behind "put text on a screen", and a few of the bugs I found in it were genuinely sneaky.
+
+Also, if you have ever grinded LeetCode, this is your chapter. Ring buffers, bit tricks, linked lists, parsers... They are all in here, and for once, they are actually being used for something. Recruiters, if you're reading this, I know what a ring buffer is. Please hire me.
+
+There are two layers to it. The **console** draws text on the screen, with a few more tricks than `draw_glyph` lets on. The **TTY** sits on top of it and decides whose text it is, and TTYs are also what Alt+Tab has been switching between all along.
 
 >[!NOTE]
 >The code for this chapter lives in [`console.c`](/src/kernel/drivers/console.c), [`font.c`](/src/kernel/drivers/font.c) and [`tty.c`](/src/kernel/drivers/tty.c), along with their headers and [`ldisc.h`](/src/kernel/drivers/ldisc.h).
@@ -118,7 +122,7 @@ typedef struct {
 
 The magic bytes are `0x36 0x04`. Bit 0 of `mode` says whether the font holds 256 or 512 glyphs. The other bits say whether a Unicode mapping table follows the glyphs. `charsize` is the number of bytes per glyph. Every PSF1 glyph is exactly 8 pixels wide. One byte holds one row of pixels, which makes `charsize` the glyph's height as well.
 
-Right after the header come the glyphs, back to back. Glyph `n` starts at byte `4 + n * charsize`. That is the entire format. GatOS embeds a standard 8x16 VGA font ([`vgafont.psf`](/src/kernel/drivers/vgafont.psf)) straight into the kernel image through `vgafont.S`. All `font_init` has to do is point at it:
+Right after the header come the glyphs, back to back. Glyph `n` starts at byte `4 + n * charsize`. That is the entire format. If only every spec in this book fit in four bytes (looking at you, xHCI). GatOS embeds a standard 8x16 VGA font ([`vgafont.psf`](/src/kernel/drivers/vgafont.psf)) straight into the kernel image through `vgafont.S`. All `font_init` has to do is point at it:
 
 ```c
 void font_init(void) {
@@ -396,7 +400,7 @@ static void emit_cp(console_t* con, uint32_t cp) {
 **What's happening here:**
 * A newline moves to the start of the next row (GatOS treats `\n` as a full new line, the way most terminals are configured to). A carriage return only moves to the start of the current row.
 * Backspace moves back one cell and erases it. We will come back to why it erases (and to the second branch) in the line discipline section.
-* A tab moves to the next multiple of 4.
+* A tab moves to the next multiple of 4. Yes, 4. No, I will not be taking questions.
 * Any other control character is ignored. It used to be drawn. Since CP437 has a picture for every byte, ringing the bell printed a `•`. The pictures are still reachable through their real codepoints (`☺` is U+263A), just not through raw control bytes.
 * Everything else is a printable character. If the cursor is past the last column, it wraps to the next row first. That is a little unusual, and it matters for the backspace fix later.
 
@@ -446,6 +450,8 @@ for (size_t w = 0; w < words; w++) {
 ```
 
 `__builtin_ctzll` counts the trailing zeros of a word. That is the same thing as the index of its lowest set bit, and it compiles down to a single `tzcnt` or `bsf` instruction. `bits &= bits - 1` then clears that lowest bit. Subtracting 1 flips the lowest set bit to 0 and every zero below it to 1, so the AND keeps everything above it and wipes the rest.
+
+If that trick looks familiar, you have probably seen it in an interview. It is the classic answer to LeetCode 191 (Number of 1 Bits), and this is one of the rare times it shows up outside of one.
 
 Let's trace a word where cells 2, 3 and 5 are dirty, `bits = 0b101100`:
 
@@ -508,6 +514,8 @@ The flush runs without holding the lock, since a full screen redraw can take a w
 2. A key interrupt arrives. The echo writes the typed character into cell 455, and sets bit 7 of the same word.
 3. The interrupt returns, and the flush continues with `dw[w] = 0`, clearing bit 7 along with the others.
 4. The flush draws cells 448 and 450, the only ones it read. Cell 455 is never drawn, and its dirty bit is gone.
+
+And just like that, your keypress got ghosted.
 
 The second way was timing. If the key echoed *after* the flush had already gone past its word, the bit was set correctly, but nothing was left to draw it, since the batch was finished. Either way, the character sat in the backbuffer, invisible, until something else happened to redraw that cell.
 
@@ -577,6 +585,9 @@ if (cp < min || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFD;
 
 Anything rejected becomes U+FFFD, the official "replacement character". CP437 does not have it, and the console draws a `?`. A sequence cut short by a byte that is not a continuation emits U+FFFD, then starts over with that byte. One broken character cannot swallow the one after it.
 
+>[!NOTE]
+>Fun fact! This is more or less LeetCode 393 (UTF-8 Validation). The difference is that here, getting it wrong is a security hole instead of you agonizing over failed test cases.
+
 ## Escape Sequences
 
 Programs do not just print text. They also want to move the cursor, clear the screen and use colors. In the terminal world, all of that is done by printing special byte sequences, called **ANSI escape sequences** (they come from the ECMA-48 standard, and the VT100 terminal made them popular).
@@ -640,7 +651,7 @@ Here is state 2 in code:
 
 The standard says the final byte is anything from `0x40` to `0x7E`, covering every letter plus a few symbols. Knowing that is enough to find the end of any sequence, even one we do not support. An unknown sequence now disappears completely instead of leaking its tail onto the screen.
 
-`csi` then does the actual work. It understands cursor positioning (`H`), moving the cursor (`A` to `D`), erasing part of the screen (`J`) or the line (`K`), colors (`m`), and showing or hiding the cursor (`ESC[?25h` and `ESC[?25l`). Everything is clamped to the screen. Row numbers count from below the sticky header, which keeps programs from drawing over it by accident.
+`csi` then does the actual work. It understands cursor positioning (`H`), moving the cursor (`A` to `D`), erasing part of the screen (`J`) or the line (`K`), colors (`m`), and showing or hiding the cursor (`ESC[?25h` and `ESC[?25l`). Everything is clamped to the screen, because someone, somewhere, will absolutely send `ESC[99999;99999H` just to see what happens. (It was me. I did that.) Row numbers count from below the sticky header, which keeps programs from drawing over it by accident.
 
 Colors deserve a quick note, since they have a small trap of their own:
 
@@ -649,7 +660,7 @@ Colors deserve a quick note, since they have a small trap of their own:
 static const uint8_t vga[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
 ```
 
-ANSI's color 1 is red, while VGA's color 1 is blue. So `ESC[31m` (ANSI red) has to become VGA color 4. Codes 90 to 97 are the bright versions. VGA gets those by setting bit 3. A few programs use the 256-color (`38;5;n`) or true color (`38;2;r;g;b`) forms. A 16-color console cannot show those, so the parser skips their arguments. Otherwise, the `31` in `38;5;31` would be taken as "red".
+ANSI's color 1 is red, while VGA's color 1 is blue. Why? Because someone in the 80s said so, and we have all been living with it ever since. So `ESC[31m` (ANSI red) has to become VGA color 4. Codes 90 to 97 are the bright versions. VGA gets those by setting bit 3. A few programs use the 256-color (`38;5;n`) or true color (`38;2;r;g;b`) forms. A 16-color console cannot show those, so the parser skips their arguments. Otherwise, the `31` in `38;5;31` would be taken as "red".
 
 >[!NOTE]
 >There is one more small change. An ESC followed by anything other than `[` used to print a `←` (the CP437 picture for ESC) followed by the byte. Now the ESC is dropped and the byte is printed normally. A lone Esc echoed in raw mode can no longer swallow the next key.
@@ -730,6 +741,8 @@ A reader takes `a` and `b`, so `tail` moves to 2. Then we push `d` into slot 3, 
 ```
 
 Now say we allowed a fourth byte in. We push `e` and `f` into slots 0 and 1, and `head` moves to 2, right on top of `tail`. But `head == tail` is exactly how we recognize an *empty* buffer. A full buffer and an empty one would look the same. So we stop one slot short, and a 4 slot buffer holds at most 3 bytes.
+
+If you have done LeetCode 622 (Design Circular Queue), you already knew that. If you haven't, congratulations, you now know the answer to an interview question. Starting to feel like this chapter is a leetcoder's wet dream? Well... it is.
 
 ### Waiting for Input
 
@@ -819,7 +832,7 @@ Let's trace a typo in canonical mode. The user wants `cat`, types `cst`, notices
 | `a` `t` | `cat` | `cat` | (empty) |
 | Enter | (empty) | `cat`, new line | `cat\n` |
 
-The program reading from the TTY never sees the `s` or the `t`. It just gets `cat\n`, all at once.
+The program reading from the TTY never sees the `s` or the `t`. It just gets `cat\n`, all at once. (Don't bash me for it, but... LeetCode 844...)
 
 The whole thing is one function:
 
@@ -907,7 +920,7 @@ The owner can take the lock again (`depth` counts how many times), which lets a 
 
 Interrupt handlers are the exception, because they cannot block. If an interrupt handler wants to print while some thread owns the output, `tty_write` copies its text into `held`, a small 512 byte buffer on the side. The owner writes it out when it lets go. Anything past 512 bytes is dropped, which is fine for the occasional line from an interrupt.
 
-This is also where `kprintf` gets its destination. Chapter 4 wired it straight to the serial port and promised to talk about the changes later. Here they are. `kprintf` now writes to the calling thread's own TTY when the scheduler is running and the thread belongs to a process. Otherwise, it writes to the active TTY:
+This is also where `kprintf` gets its destination. Back in Chapter 4, it wrote straight to the serial port. Today, it writes to the calling thread's own TTY when the scheduler is running and the thread belongs to a process. Otherwise, it writes to the active TTY:
 
 ```c
 static tty_t* _out_tty(void) {
@@ -962,4 +975,4 @@ Each piece builds on one before it. The physmap gives us the framebuffer, and th
 
 The UTF-8 decoder and the escape sequence parser turn a stream of bytes into characters and commands. The font, generated glyphs included, turns characters into pixels. On top of all of that, the TTY gives each program its own screen, its own input and its own rules for both, with Alt+Tab to move between them.
 
-We have now leaned on threads, processes, blocking and `sched_yield` for several chapters, promising every time that they would be explained later. It is finally time. In the next chapter, we build the scheduler, the processes and threads it runs, and the context switch that makes many programs look like they run at once on a single core.
+Every program in this chapter had a TTY of its own, and all of them ran at the same time on a single core. How that works is the last big piece of the kernel. In the next chapter, we build the scheduler, the processes and threads it runs, and the context switch that makes many programs look like they run at once on a single core.
