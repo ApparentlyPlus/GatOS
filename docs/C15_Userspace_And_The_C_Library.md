@@ -1,14 +1,16 @@
 # Chapter 15: Userspace and the C Library
 
-Here is a question that sounds silly until you think about it. When a C program calls `printf("%d\n", 42)`, what actually happens?
+I was trying to think of something witty to write here, but alas, I have run dry. Please excuse the unexcusable. It's on me. I do have a question though.
 
-Not a system call, at least not right away. `printf` is just a function, written in C, living in a library that got linked into the program. It walks the format string and turns `42` into the characters `'4'` and `'2'`. Only at the very end, once it has a finished string, does it ask the kernel to put that string somewhere. The kernel never sees a format string. All it sees is "write these three bytes".
+Have you ever pondered what happens when a C program calls `printf("%d\n", 42)`?
+
+It's not a system call, at least not right away. `printf` is just a function, written in C, living in a library that got linked into the program. It walks the format string and turns `42` into the characters `'4'` and `'2'`. Only at the very end, once it has a finished string, does it ask the kernel to put that string somewhere. The kernel never sees a format string. All it sees is "write these three bytes".
 
 That library is the **C standard library** (libc for short), the layer every program stands on. `printf`, `malloc`, `strlen`, `sin`, all of them live there. On Linux, it is usually glibc. On GatOS, it is a small one of our own, called `ulibc`. This chapter is about it, and about the programs that use it.
 
 We have actually been running those programs for a while. The demo that asks for your name and the donut spinning in its own TTY are both ring 3 code built on `ulibc`. By the end of this chapter, you will know every layer one frame of that donut passes through, from a `sin` call all the way down to the pixels on the screen.
 
-And as usual, explaining it turned up bugs. Quite a few of them, this time, mostly hiding in the math library.
+And as usual, we got bugs. Quite a few of them, this time, mostly hiding in the math library.
 
 >[!NOTE]
 >The code for this chapter lives in [`ulibc/`](/src/ulibc/), [`uproc.c`](/src/kernel/uproc.c), [`umain.c`](/src/kernel/umain.c), [`power.c`](/src/kernel/sys/power.c) and the linker script, [`linker.ld`](/targets/x86_64/linker.ld).
@@ -37,11 +39,19 @@ The C library is usually not even in that file. Most programs are *dynamically l
 
 That is a lot of machinery. We would need a disk driver, a file system, an ELF loader and (for shared libraries) a dynamic linker. GatOS has none of them yet.
 
-### Why GatOS Bakes Them In
+### What GatOS does instead
 
-GatOS takes a shortcut. Instead of loading programs from a disk while it runs, it has them built right into the kernel image, before it ever boots. Think of an old game console cartridge: the console never installs anything, since the game was on the chip from the start.
+GatOS takes a shortcut. It never loads a program from anywhere, because every program it runs is compiled and linked into the kernel itself. A user program in GatOS is just a C function, sitting in the same ELF file as `kernel_main`, `vmm_alloc` and everything else we have written so far.
 
-This is not just laziness, though. GatOS is the bottom layer of **Pawstack**, the toolchain this whole project is building. In Pawstack, programs are written in a higher level language and compiled together with the kernel into one bootable ISO. Every program GatOS will ever run is already known when the image is built. We will look at how Pawstack fits together in the last chapter. For now, all that matters is what ends up in the GatOS source tree.
+When GRUB loads the kernel into memory at boot, it loads those functions along with it, without knowing (or caring) that they are meant for ring 3. By the time the kernel starts running, the code of every program is already somewhere in RAM. All the kernel has to do is map those pages into a process's address space and point a thread at the right function, which is what `process_create` and `thread_create` did in the last chapter.
+
+If you're paying attention, something here should bother you. Everything linked into the kernel lives in the higher half, on pages that only ring 0 is allowed to touch. So how can a function that is part of the kernel run in ring 3 at all? It's a fair question, and answering it is what the next few sections are all about. For now, just keep it in the back of your head.
+
+All of this is not just laziness, though. You might have forgotten by now, but GatOS is the bottom layer of **Pawstack**, the toolchain this whole project is building.
+
+In Pawstack, programs are written in a higher level language (Gata), and its compiler turns them into C, **not into standalone executables**. That C becomes part of the GatOS source tree and goes through the same build as the rest of the kernel, ending up in the same image and the same bootable ISO. In other words, the shortcut above is not a shortcut at all. It is simply how Pawstack builds programs. Every program GatOS will ever run is already compiled into the kernel by the time the image is built, which leaves nothing to load at runtime.
+
+We will look at how Pawstack fits together in the last chapter. For now, all that matters is what ends up in the GatOS source tree.
 
 What ends up there is two C files:
 
@@ -60,7 +70,7 @@ void uapps(void) {
 
 The two files in GatOS are written by hand, as demos. In a full Pawstack build, the compiler generates both of them and replaces GatOS's versions. Either way, the kernel sees the same shape.
 
-With nothing to load at runtime, we do not need a disk driver, a file system or an ELF loader (at least not yet). Microcontroller firmware works the same way, and it keeps the kernel small. It does leave us with a puzzle, though.
+With nothing to load at runtime, we do not need a disk driver, a file system or an ELF loader (at least not yet). Microcontroller firmware works the same way, and it keeps the kernel small. It does leave us with that puzzle from earlier, though. How does a function linked into the kernel end up running in ring 3?
 
 ### The Linking Problem
 
@@ -138,7 +148,19 @@ ffffffff8010d80b <uapps>:
 
 Code at `0xffffffff8010d80b` passes `0x4067f2` as an argument. In the kernel's own page tables, nothing is mapped at `0x4067f2`. If `uapps` tried to call it, it would page fault on the spot.
 
-The trick is that a virtual address does not mean anything on its own. It only means something *relative to a set of page tables*. `0x4067f2` is a bit like a room number. On its own, it does not tell you which building to look in. In the kernel's page tables, that room does not exist. In the demo process's page tables, it is exactly where `demo_threadA` lives.
+The trick is that a virtual address does not mean anything on its own. It only means something *relative to a set of page tables*.
+
+We have actually built everything this needs already. Back in Chapter 8, every `vmm_t` got its own `pt_root`, a PML4 of its very own, and we even put it in bold: once it is loaded into `cr3`, the CPU sees the world through that VMM's page tables. In the last chapter, every process got one of those VMMs from `vmm_create`, and the scheduler started swapping them with `vmm_switch`, which loads that VMM's PML4 into `cr3`.
+
+The CPU, meanwhile, has no idea which process is running. Every time it sees an address, it walks whichever PML4 `cr3` points at *right now*, and whatever that walk finds is the only meaning the address has. Change `cr3`, and the same number leads somewhere else entirely:
+
+| `cr3` holds the PML4 of... | ...and `0x4067f2` is |
+| --- | --- |
+| the kernel's VMM | nothing, the walk hits an empty entry and page faults |
+| the demo process's VMM | `demo_threadA`, mapped there by `process_create` |
+| the donut process's VMM | the same `demo_threadA` bytes, since every process maps the user code at the same place |
+
+Think of `0x4067f2` as a room number, and of every PML4 as a different building. The number alone does not tell you which building you are in. `cr3` does. The kernel's building has no such room. The demo process's building does, and `demo_threadA` is sitting in it.
 
 So the kernel never uses the address. It only writes it down. `thread_create` does not jump to `entry`, it stores it in the new thread's saved registers, for whoever runs that thread later:
 
@@ -745,4 +767,6 @@ Instead, let's do something different and follow one frame of the donut through 
 
 That is every chapter of this book, in about a millisecond.
 
-GatOS can now run programs that print, read, allocate memory, do floating point math and draw on the screen, each in its own address space, on its own TTY, while sharing one core. This is the end of our technical run. It's been awesome so far, but we deserve a break for our sanity now. Next chapter will be the final one, and we'll introspectively look at what we've built as a whole. Every good thing eventually comes to an end.
+Think about what we have so far. GatOS can now run programs that print, read, allocate memory, do floating point math and draw on the screen, each in its own address space, on its own TTY, while sharing one core. This is the end of our technical run. Anything we do from now is some comkbination of implementing further parsers and interpreters (like AML for ACPI), extending driver support, or adding new drivers in the kernel and wiring them up to syscalls.
+
+It's been awesome, but before I bid you goodbye, I think we need one last chapter to step back from the code and talk about the bigger picture, for our sanity. Next chapter will be the final one, and we'll introspectively look at what we've built as a whole. Every good thing eventually comes to an end.
