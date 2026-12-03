@@ -209,7 +209,7 @@ SECTIONS
 ```
 
 >[!NOTE]
-> This isn't the full [`linker.ld`](/targets/x86_64/linker.ld). I cut out the `.user_*` sections, which link userspace code at a lower half address. We have no userspace yet, so they would only confuse you right now. We'll get back to them when we set up userspace.
+> The astute reader might notice the real [`linker.ld`](/targets/x86_64/linker.ld) is different in that it has more sections. I cut those out intentionally, because they link userspace code at a lower half address. We have no concept of userspace yet, so they would only confuse you right now. We'll get back to them when we set up userspace.
 
 ### Key Concepts and Sections
 
@@ -303,7 +303,7 @@ Also, there is no separate `headers/` folder. Header files live alongside their 
 
 ## The Build System
 
-GatOS used to use a Makefile. I switched to a Python build script ([`run.py`](/run.py)) because it gave me flexibility that Make just doesn’t have: parallel compilation across all CPU cores, conditional build profiles, integrated QEMU launching with timeout support, and easy cross-platform compatibility without any path gymnastics.
+GatOS used to use a Makefile. I switched to a Python build script ([`run.py`](/run.py)) because it gave me flexibility that Make just doesn’t have, like parallel compilation across all CPU cores, conditional build profiles, integrated QEMU launching with timeout support, and easy cross-platform compatibility without any path gymnastics.
 
 The concept is the same as any build system: find all source files, compile them, link, package. But now it’s Python driving the whole thing instead of Make recipes.
 
@@ -341,7 +341,7 @@ The final validation step checks that the expected binaries are present. That in
 
 ### Why This Exists
 
-Normally, OS dev tutorials tell you to manually build or install a cross-compiler, GRUB utilities, ISO tools, and QEMU. That works, but it creates a lot of machine-specific drift. `setup.py` avoids that by pulling in a known-good, prepackaged toolchain so the build behaves the same way across supported hosts.
+Normally, OS dev tutorials tell you to manually build or install a cross-compiler, GRUB utilities, ISO tools, and QEMU. That works, but it creates a lot of machine-specific drift. `setup.py` avoids that by pulling in a known-good, prepackaged toolchain so the build behaves the same way across supported hosts. There's also the problem of wanting to make `appa` (the compiler for `Gata`) portable and standalone, which is something I don't have to worry about if the toolchain is prebuilt statically.
 
 For more information, check out the project's [README](/README.md#running-the-kernel-by-itself) file.
 

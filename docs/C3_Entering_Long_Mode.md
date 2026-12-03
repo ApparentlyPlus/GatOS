@@ -147,7 +147,7 @@ Note the "if you can". GRUB treats these numbers as a wish. If the firmware can'
 >[!NOTE]
 > For a while, all three values were zero ("whatever, you pick"). That works too, you just have less say in what you end up with.
 
-GRUB will fulfil the request and populate a framebuffer info tag in the Multiboot2 information structure, giving us the framebuffer's physical address, width, height, pitch, and bits-per-pixel.
+GRUB will fulfill the request and populate a framebuffer info tag in the Multiboot2 information structure, giving us the framebuffer's physical address, width, height, pitch, and bits-per-pixel.
 
 Why does this matter? In a few chapters, we'll use this information to build a proper pixel-level display console. No VGA text mode, no 80×25 character grid, just a straight up real, linear framebuffer that we can draw to freely. Getting GRUB to hand us the address is the first step, and this tag is where that process starts.
 
@@ -700,7 +700,7 @@ This loop creates 512 entries in the Page Directory, and that's the entire mappi
 Without the `PS` bit we'd have to follow this with a `.PT_loop` populating all `512 × 512 = 262,144` bottom-level entries by hand, one per `4KB` frame. Huge pages collapse all of it into the 512 writes above.
 
 >[!NOTE]
-> The coarse granularity (2MB pages instead of the normal 4KB) here costs us nothing. These huge pages only back the throwaway boot mapping; `build_physmap()` later rebuilds the whole address space from the physmap pool at proper `4KB` granularity. Being coarse now just gets us through long-mode setup faster and with `2MB` less `.bss` reserved.
+> The coarse granularity (2MB pages instead of the normal 4KB) here costs us nothing. These huge pages only back the **throwaway boot mapping**; `build_physmap()` later rebuilds the whole address space from the physmap pool at proper `4KB` granularity. Being coarse now just gets us through long-mode setup faster and with `2MB` less `.bss` reserved.
 
 ### The Complete Picture
 
@@ -1073,4 +1073,4 @@ call rax
 
 After this sequence completes, we're fully operating in our higher-half kernel environment at `0xFFFFFFFF80000000`, with clean segment registers, a stack in the higher half, a GDT that survives the identity map going away, and the Multiboot2 pointer waiting in `rdi`.
 
-Welcome to C!
+**Welcome to C!**

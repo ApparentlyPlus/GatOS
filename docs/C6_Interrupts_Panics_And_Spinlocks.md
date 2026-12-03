@@ -486,7 +486,7 @@ typedef struct {
 
 The handler address is split across `address_low`, `address_mid`, and `address_high`. This fragmented layout is a consequence of the IDT format being extended incrementally from 16-bit to 32-bit to 64-bit over decades of x86 history, without anyone being able to clean it up without breaking backwards compatibility. 
 
-`selector` is the code segment selector to use when the handler runs. This is always the kernel's 64-bit code segment, the same one we loaded in Chapter 3.
+`selector` is the code segment selector to use when the handler runs. This is always the kernel's 64-bit code segment, the same one we loaded in Chapter 3. 
 
 `flags` encodes the gate type: we use **interrupt gates**, which automatically clear the interrupt flag on entry, preventing interrupts from interrupting each other.
 

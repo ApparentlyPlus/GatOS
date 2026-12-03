@@ -393,7 +393,7 @@ One level up, same idea: each PDPT entry points to a PD.
 
 The easy way to keep the framebuffer out of the cache is `PAGE_PWT | PAGE_PCD`, which makes it fully uncacheable. It works fine, but it's slow. Every single pixel write becomes its own trip over the bus, and redrawing a 1080p screen is about two million pixel writes.
 
-What we want instead is **write-combining (WC)**. Writes still skip the cache, but the CPU can collect a bunch of them in a buffer and send them out together in one burst. We almost never *read* from the framebuffer, so this is perfect for it.
+Introducing the hero of the story, **write-combining (WC)**. Writes still skip the cache, but the CPU can collect a bunch of them in a buffer and send them out together in one burst. We almost never *read* from the framebuffer, so this is perfect for it.
 
 Problem is, there's no `PAGE_WRITE_COMBINE` bit. Enter the **Page Attribute Table (PAT)**. Remember `IA32_EFER` from Chapter 3, the model specific register (MSR) we flipped to enable long mode? The PAT is another MSR, and it holds 8 "memory type" entries, each one describing a way memory can be cached.
 

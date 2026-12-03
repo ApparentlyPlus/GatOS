@@ -1,6 +1,6 @@
 # Chapter 2: Memory Foundational Concepts
 
-Starting to feel worn out from theory? Good, because this chapter is the most theory-heavy one yet. I know, I know, you’re eager to dive into code. Honestly, I debated putting this chapter later in the docs, but it makes more sense to establish these foundations before moving forward. The good news? This will be the last theory-dense chapter (at least for now). The better news? If there’s one chapter you really shouldn’t skip, it’s this one.
+Starting to feel worn out from theory? Good, because this chapter is the most theory-heavy one out of the whole series. I know, I know, you’re eager to dive into code. Honestly, I debated putting this chapter later in the docs, but it makes more sense to establish these foundations before moving forward. The good news? This will be the last theory-dense chapter (at least for now). The better news? If there’s one chapter you really shouldn’t skip, it’s this one.
 
 In the last chapter, we covered the importance of having a solid build pipeline for our kernel, along with how to structure the project. With that foundation in place, we can now shift our focus to kernel development without extra distractions.
 
@@ -28,7 +28,7 @@ For example, if the CPU instructs, "read the byte at address `0x1000`," the memo
 >[!IMPORTANT]
 >This is a simplified explanation. In reality, modern systems are more complex:
 >* **Caching:** The CPU first checks its high-speed caches. If the data is found there (a cache hit), it avoids a slower access to main physical memory.
->* **Memory Management Unit (MMU):** The CPU does not output physical addresses directly. Instead, it outputs *virtual addresses\**. A hardware component called the MMU translates these virtual addresses into physical addresses on-the-fly. This is the foundation of modern memory management.
+>* **Memory Management Unit (MMU):** Modern CPU do not work with physical addresses directly. Instead, they work with *virtual addresses\**. A hardware component called the MMU translates these virtual addresses into physical addresses on-the-fly. This is the foundation of modern memory management.
 >* **Burst Transfers:** Modern memory systems transfer data in blocks (bursts) rather than single bytes for efficiency.
 >
 > **We will talk about virtual addresses in depth later on in this document.*
@@ -164,7 +164,7 @@ Suppose a program has 4 pages, and its page table looks like this:
 | 2    | 8                         |
 | 3    | 1                         |
 
-If the program accesses **page 2**, the PMT translates it to **frame 8**, and the system reads from that physical memory location. The program still sees its memory as one continuous block through pages, even though the corresponding physical memory frames are scattered.
+If the program accesses **page 2**, the PMT translates it to **frame 8**, and the system reads from that physical memory location. The program still sees its memory as one **continuous block** through pages (0-3, all in order), even though the corresponding physical memory frames are scattered.
 
 >[!TIP]
 > What we’ve been intuitively calling the program’s *pages* are, in practice, referred to as *virtual pages*.
@@ -197,10 +197,10 @@ The translation from a virtual address (used by the program) to a physical addre
 2. **MMU Splits the Address:** The MMU splits the virtual address into two parts:
     *   **Virtual Page Number (VPN):** The high-order bits of the address. This identifies which page the address belongs to.
     *   **Page Offset:** The low-order bits of the address. This identifies the specific byte within the page.
-
-    ```
-    Virtual Address:  [ Virtual Page Number (VPN) | Page Offset ]
-    ```
+    
+        ```
+        Virtual Address:  [ Virtual Page Number (VPN) | Page Offset ]
+        ```
 
 3. **Consult the Page Table:** The MMU uses the **VPN** as an index into the current process's page table. Each entry in the page table, called a **Page Table Entry (PTE)**, contains the **Physical Frame Number (PFN)** where that virtual page is located, along with control bits (Present, Read/Write, etc.).
 
@@ -603,6 +603,8 @@ Also remember how I mentioned that this `1GB` fixed mapping gives a lot of leewa
 
 All kernel sections (`.text`, `.data`, etc.) reside within the physical range `[KPHYS_START, KPHYS_END]` and, consequently, the virtual range `[KVIRT_START, KVIRT_END]`. However, our page tables have already mapped the entire larger range up to `KERNEL_VIRTUAL_BASE + 1GB`.
 
-So what is all that extra room for? Here's the teaser. GatOS asks GRUB how much RAM the machine has, works out how many page tables it would take to map *all* of it, and parks those tables right after the kernel, in space our `1GB` mapping already covers. Those tables become the *physmap*, a map of every byte of RAM in the higher half. We'll build it in Chapter 5, and it's what lets the kernel hand out physical memory later without page faulting on addresses that aren't mapped.
+So what is all that extra room for? Here's the teaser. GatOS will ask GRUB how much RAM the machine has, then work out how many page tables it would take to map ***all of it***. It will then place those tables right **after the kernel** (after `KEND`), in space our `1GB` mapping already covers. 
+
+Those tables become the *physmap*, a map of every byte of RAM in the higher half. We'll build it in Chapter 5, and it's what lets the kernel hand out physical memory later without page faulting on addresses that aren't mapped.
 
 *Ain't ya friggin' excited?*
