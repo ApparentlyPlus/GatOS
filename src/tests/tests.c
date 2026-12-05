@@ -34,7 +34,7 @@
 
 #define TOTAL_DBG 14
 
-static uint8_t multiboot_buffer[8 * 1024];
+static uint8_t multiboot_buffer[8 * 1024] __attribute__((aligned(8)));
 
 /*
  * kernel_test - Main entry point for the GatOS kernel test build

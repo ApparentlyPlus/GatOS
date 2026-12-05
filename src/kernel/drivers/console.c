@@ -384,11 +384,15 @@ static void emit_cp(console_t* con, uint32_t cp) {
     else if (cp == '\r') { con->cx = 0; }
     else if (cp == '\b') {
         // Backspace erases, and steps back over a wrap so editing a long typed line works
+        // The cursor may be waiting past the last column, and the cell it steps back to has to exist
+        if (con->cx > con->width) con->cx = con->width;
         if (con->cx > 0) con->cx--;
         else if (con->cy > con->header_rows) { con->cy--; con->cx = con->width - 1; }
         put_cell(con, con->cx, con->cy, ' ', active);
     } else if (cp == '\t') {
-        con->cx = (con->cx + 4) & ~3;
+        // Tab stops every 4 columns, and never further than the wrap point
+        con->cx = (con->cx + 4) & ~(size_t)3;
+        if (con->cx > con->width) con->cx = con->width;
     } else if (cp < 0x20 || cp == 0x7F) {
         // Bell, NUL and friends have nothing to draw (CP437's pictures for them live at U+263A and up)
         return;

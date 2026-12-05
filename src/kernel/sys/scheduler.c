@@ -377,6 +377,9 @@ cpu_context_t* sched_schedule(cpu_context_t* ctx) {
         }
     }
 
+    // Closed TTYs can go now
+    tty_reap();
+
     thread_t* nxt = NULL;
     while (rq_head) {
         nxt = rq_head;

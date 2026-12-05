@@ -58,6 +58,7 @@ typedef struct tty {
 
 tty_t* tty_create(void);
 void tty_destroy(tty_t* tty);
+void tty_reap(void);
 void tty_input(tty_t* tty, char c);
 void tty_push_char_raw(tty_t* tty, char c);
 char tty_read_char(tty_t* tty);

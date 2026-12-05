@@ -500,6 +500,19 @@ static bool t_out_flush(void) {
     return true;
 }
 
+static bool t_out_late_unlock(void) {
+    tty_t* t = tty_create();
+    t->out->owner = NULL;
+    t->out->depth = 0;
+    tty_unlock_output(t, true);
+    TEST_ASSERT(t->out->depth == 0);
+    TEST_ASSERT(t->out->owner == NULL);
+    tty_write(t, "ok", 2);
+    TEST_ASSERT(row_is(t, "ok"));
+    tty_destroy(t);
+    return true;
+}
+
 static bool t_out_cap(void) {
     tty_t* t = tty_create();
     t->out->owner = (struct thread*)0x1;
@@ -768,6 +781,7 @@ void test_tty(void) {
     run_test("output: direct when unowned",   t_out_direct);
     run_test("output: held while owned",      t_out_held);
     run_test("output: unlock flushes held",   t_out_flush);
+    run_test("output: late unlock is ignored", t_out_late_unlock);
     run_test("output: held text is capped",   t_out_cap);
     run_test("write: no ring buffer touch",   t_wr_noring);
     run_test("write: zero length safe",       t_wr_zero);
