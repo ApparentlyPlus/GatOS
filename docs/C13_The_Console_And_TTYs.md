@@ -366,7 +366,7 @@ static void put_cell(console_t* con, size_t x, size_t y, uint32_t cp, bool activ
 }
 ```
 
-The early return is one of the most effective lines in the console. The donut redraws its entire frame many times a second by moving the cursor home and printing every character again. Most of those characters are the same as last frame. With that check, they cost a comparison instead of a glyph draw.
+The early return is one of the most effective lines in the console. The donut (a spinning ASCII donut, the demo program we take apart in Chapter 15) redraws its entire frame many times a second by moving the cursor home and printing every character again. Most of those characters are the same as last frame. With that check, they cost a comparison instead of a glyph draw.
 
 If the cell did change, we update it and mark it dirty (we will get to what that means in a moment). Then, if this console is the one on screen and we are not in the middle of a batch, we draw the glyph right away.
 
@@ -379,11 +379,15 @@ static void emit_cp(console_t* con, uint32_t cp) {
     else if (cp == '\r') { con->cx = 0; }
     else if (cp == '\b') {
         // Backspace erases, and steps back over a wrap so editing a long typed line works
+        // The cursor may be waiting past the last column, and the cell it steps back to has to exist
+        if (con->cx > con->width) con->cx = con->width;
         if (con->cx > 0) con->cx--;
         else if (con->cy > con->header_rows) { con->cy--; con->cx = con->width - 1; }
         put_cell(con, con->cx, con->cy, ' ', active);
     } else if (cp == '\t') {
-        con->cx = (con->cx + 4) & ~3;
+        // Tab stops every 4 columns, and never further than the wrap point
+        con->cx = (con->cx + 4) & ~(size_t)3;
+        if (con->cx > con->width) con->cx = con->width;
     } else if (cp < 0x20 || cp == 0x7F) {
         // Bell, NUL and friends have nothing to draw (CP437's pictures for them live at U+263A and up)
         return;
@@ -405,6 +409,8 @@ static void emit_cp(console_t* con, uint32_t cp) {
 * Everything else is a printable character. If the cursor is past the last column, it wraps to the next row first. That is a little unusual, and it matters for the backspace fix later.
 
 Notice that wrapping happens *before* printing, not after. After printing in the last column, `cx` equals `width`, one past the edge. The cursor stays there until the next character shows up. If that character is a newline, there was no reason to wrap at all, and printing exactly 240 characters followed by `\n` takes one row instead of two.
+
+That one-past-the-edge position is also why tab and backspace clamp `cx`. Rounding up to the next multiple of 4 could otherwise carry `cx` a few columns *beyond* `width`, on a screen whose width isn't a multiple of 4. A backspace from there would step back to a column that doesn't exist, and `put_cell` would write into the next row's cells, or past the end of the buffer on the last row. `width` is as far as the cursor is ever allowed to go.
 
 ### Scrolling
 
@@ -606,7 +612,7 @@ A few more examples. `ESC[H` moves the cursor to the top left corner, while `ESC
 
 Until this chapter, the console understood exactly two sequences, `ESC[H` and `ESC[2J`. Its parser had a state for "after ESC", one for "after ESC[" and one for "after ESC[2". When it got anything it did not expect, it gave up and went back to printing text, right in the middle of the sequence.
 
-This was fine for GatOS itself, since the donut only ever uses `ESC[H`. Any other program would print garbage, though. `ESC[31m` (red text) printed `1m`, since the parser gave up at the `3`. `ESC[?25l` (hide the cursor) printed `25l`. Gata programs set their colors through system calls when they run on GatOS and never ran into it. Anything else would have.
+This was fine for GatOS itself, since the donut only ever uses `ESC[H`. Any other program would print garbage, though. `ESC[31m` (red text) printed `1m`, since the parser gave up at the `3`. `ESC[?25l` (hide the cursor) printed `25l`. Gata programs set their colors through a system call (`SYS_TTY_CTRL`, more on Gata in Chapter 16) and never ran into it. Anything else would have.
 
 ### A Real Parser
 
@@ -812,6 +818,19 @@ Hidden TTYs exist for threads that need a TTY (every process has one) but have n
 
 Alt+F4 calls `tty_destroy` on the active TTY, unless it is the kernel's. That kills every process attached to the TTY and wakes anything still waiting on it (so those threads can be cleaned up). The TTY then leaves the list, and the screen goes back to the first TTY (always the kernel's).
 
+There is one trap here. Alt+F4 arrives through the keyboard interrupt, and `tty_destroy` runs right inside it. The thread that interrupt cut off can be one of the threads we just killed, frozen halfway through writing to this very TTY. A dead thread still finishes the instruction it was on when the interrupt returns, and it keeps running until the next context switch. If `tty_destroy` freed the TTY and its console on the spot, that thread would be writing into freed memory for the rest of its time slice.
+
+So `tty_destroy` does not free anything. It pushes the TTY onto a **graveyard** list instead:
+
+```c
+iflags = intr_save();
+tty->next = graveyard;
+graveyard = tty;
+intr_restore(iflags);
+```
+
+The scheduler empties the graveyard with `tty_reap`, right after it reaps dead threads (Chapter 14). By then, any thread that could still have been touching the TTY is gone for good, so the memory is safe to give back.
+
 ## The Line Discipline
 
 Between the keyboard and the input buffer sits one more piece, the **line discipline**. Its job is to decide what happens to each key before a program gets it. It has two modes.
@@ -916,7 +935,15 @@ while (true) {
 }
 ```
 
-The owner can take the lock again (`depth` counts how many times), which lets a function that holds the output call another one that also asks for it. `kprintf` takes it once for the whole call. One `printf` always comes out in one piece, even though it writes its output in 256 byte chunks.
+The owner can take the lock again (`depth` counts how many times), which lets a function that holds the output call another one that also asks for it. Each `tty_unlock_output` counts `depth` back down, and the last one lets go.
+
+The killed-mid-write thread from Alt+F4 shows up here too. If it owned the output, `tty_destroy` releases it on its behalf (otherwise a shared output, like the serial port, would stay locked forever). But the dead thread may still reach its own `tty_unlock_output` before it stops. By then the output has no owner, so the unlock checks for that and does nothing, instead of counting `depth` below zero:
+
+```c
+if (tty->out->owner && --tty->out->depth == 0) out_release(tty);
+``` 
+
+`kprintf` takes it once for the whole call. One `printf` always comes out in one piece, even though it writes its output in 256 byte chunks.
 
 Interrupt handlers are the exception, because they cannot block. If an interrupt handler wants to print while some thread owns the output, `tty_write` copies its text into `held`, a small 512 byte buffer on the side. The owner writes it out when it lets go. Anything past 512 bytes is dropped, which is fine for the occasional line from an interrupt.
 
@@ -938,7 +965,7 @@ This is why a background process that prints does not take over the screen. Its 
 
 ## The Sticky Header
 
-Every process TTY has a status line at the top, showing the process's name, PID and how many of its threads are alive. It stays put while everything below it scrolls. That is the **sticky header**, the reason for the `header_rows` field we have been running into all chapter.
+Every process TTY has a status line at the top, showing the process's name, PID (process ID, Chapter 14) and how many of its threads are alive. It stays put while everything below it scrolls. That is the **sticky header**, the reason for the `header_rows` field we have been running into all chapter.
 
 `con_header_init` reserves the top rows. Everything else respects them. `scroll` starts moving rows at `header_rows` instead of 0. Clearing the screen only clears below it, and cursor positioning counts rows from just below it. `con_header_write` writes a centered line of text into one header row and redraws it on the spot. The process code calls it whenever a process's state changes:
 

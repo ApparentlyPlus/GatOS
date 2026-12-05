@@ -677,9 +677,14 @@ while (dead_head) {
         process_destroy(proc);
     }
 }
+
+// Closed TTYs can go now
+tty_reap();
 ```
 
 `thread_destroy` frees the thread's kernel stack, its user stack and the struct itself. When a process loses its last thread, the process goes too. `process_destroy` frees its address space. That's the **reaper**. Yes, kernel people are a little morbid. Threads die, dead threads get reaped, and Unix even has *zombie* processes, ones that have died but haven't been cleaned up yet.
+
+The last line empties the TTY graveyard from Chapter 13. A TTY closed with Alt+F4 waits there until now, because a thread killed in the middle of writing to it could have kept running until this very switch. The order matters, too. The reaper prints "has terminated" on the process's TTY, which may be one of the closed ones, so the TTYs go last.
 
 ### Freeing the Floor Anyway
 
