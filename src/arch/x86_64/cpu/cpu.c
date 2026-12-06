@@ -158,8 +158,11 @@ void cpu_init(void)
 
     // parse model info
     cpuid(1, 0, &a, &b, &c, &d);
-    cpuinfo.family = ((a >> 8) & 0xF) + ((a >> 20) & 0xFF);
-    cpuinfo.model = ((a >> 4) & 0xF) | ((a >> 12) & 0xF0);
+
+    // The extended fields only count for family 0xF (and the extended model for family 6 too)
+    uint32_t base_family = (a >> 8) & 0xF;
+    cpuinfo.family = base_family + (base_family == 0xF ? ((a >> 20) & 0xFF) : 0);
+    cpuinfo.model = ((a >> 4) & 0xF) | ((base_family == 0x6 || base_family == 0xF) ? ((a >> 12) & 0xF0) : 0);
     cpuinfo.stepping = (a & 0xF);
 
     // feats

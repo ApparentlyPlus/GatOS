@@ -112,7 +112,8 @@ bool vmm_verify_integrity(vmm_t* vmm_pub);
 /*
  * Notes on improving the VMM in the future:
  *
- * - vmm_map_range goes page by page. Large contiguous ranges could use 2MB/1GB pages.
+ * - map_run tops out at 2MB pages. Huge physically contiguous ranges could use 1GB pages.
  * - Copy on write for fork(): a VM_FLAG_COW flag, and the page fault handler allocates,
  *   copies and remaps writable.
+ * - Swap: evict cold pages to disk when RAM runs out, once there's a disk driver to swap to.
  */

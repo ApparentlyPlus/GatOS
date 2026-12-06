@@ -10,6 +10,10 @@
 #include <klibc/string.h>
 #include <klibc/stdio.h>
 
+#ifdef TEST_BUILD
+#include <tests/tests.h>
+#endif
+
 // Forward declaration of userspace app launcher
 extern void uapps(void);
 
@@ -19,7 +23,6 @@ void kernel_main(void* mb_info) {
 
 	// If this is a test build, run the test suite instead
 	#ifdef TEST_BUILD
-	#include <tests/tests.h>
 		kernel_test(mb_info, KERNEL_VERSION);
 		return;
 	#else

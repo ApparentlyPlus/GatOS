@@ -357,7 +357,8 @@ static uint64_t unmap_one(uint64_t pt_root, uintptr_t virt, size_t* size) {
     // The higher half's PML4 entries are copied into every process, so those never go
     int floor = virt >= PHYSMAP_VIRTUAL_BASE ? 1 : 0;
     for (; l > floor && table_empty(path[l]); l--) {
-        pmm_free(PHYSMAP_V2P((uintptr_t)path[l]), PAGE_SIZE);
+        uint64_t table_phys = PHYSMAP_V2P((uintptr_t)path[l]);
+        if (table_phys >= kmem->kend) pmm_free(table_phys, PAGE_SIZE);
         path[l - 1][index_at(virt, l - 1)] = 0;
     }
 
@@ -1033,6 +1034,7 @@ vmm_status_t vmm_resize(vmm_t* vmm_pub, void* addr, size_t new_length) {
     if (!vmm) return VMM_ERR_NOT_INIT;
     if (!addr || new_length == 0) return VMM_ERR_INVALID;
 
+    if (new_length > SIZE_MAX - PAGE_SIZE) return VMM_ERR_OOM;
     new_length = align_up(new_length, PAGE_SIZE);
     bool lock_flags = spinlock_acquire(&vmm->lock);
     vmm_status_t st = VMM_OK;

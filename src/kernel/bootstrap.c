@@ -38,7 +38,7 @@
 #include <kernel/misc.h>
 #include <klibc/stdio.h>
 
-static uint8_t multiboot_buffer[8 * 1024];
+static uint8_t multiboot_buffer[8 * 1024] __attribute__((aligned(8)));
 
 /*
  * kernel_bootstrap - Multiboot handoff to fully initialized, interrupts on
@@ -188,10 +188,8 @@ bool kernel_bootstrap(void* mb_info, multiboot_parser_t* mb, bool verbose, const
 		kprintf("[KERNEL] Virtual Memory Manager (VMM) active (Higher Half).\n");
 		kprintf("[KERNEL] Heap and Slab allocators initialized.\n");
 		kprintf("[KERNEL] Syscall Interface (MSRs) enabled.\n");
-		kprintf("[KERNEL] Framebuffer resolution %dx%dx%d initialized.\n",
-	           multiboot_framebuffer(mb)->width,
-	           multiboot_framebuffer(mb)->height,
-	           multiboot_framebuffer(mb)->bpp);
+		multiboot_framebuffer_t* fbi = multiboot_framebuffer(mb);
+		if (fbi) kprintf("[KERNEL] Framebuffer resolution %dx%dx%d initialized.\n", fbi->width, fbi->height, fbi->bpp);
 		kprintf("[KERNEL] Dynamic TTY subsystem online.\n");
 		kprintf("[KERNEL] Use ALT+Tab to cycle between available consoles.\n");
 	}

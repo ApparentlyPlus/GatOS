@@ -121,6 +121,7 @@ void lapic_init(void) {
         // NMI records name ACPI processor UIDs, not APIC IDs, so find ours in the LAPIC records first
         uint32_t my_uid = 0xFFFFFFFF;
         for (uint8_t* p = start; p < end; p += ((MADTRecordHeader*)p)->length) {
+            if (((MADTRecordHeader*)p)->length < sizeof(MADTRecordHeader)) break; // broken firmware, don't spin on it
             MADT_LAPIC* rec = (MADT_LAPIC*)p;
             if (rec->header.type == MADT_TYPE_LAPIC && rec->apic_id == my_id) {
                 my_uid = rec->acpi_processor_id;
@@ -130,6 +131,7 @@ void lapic_init(void) {
 
         while (start < end) {
             MADTRecordHeader* header = (MADTRecordHeader*)start;
+        if (header->length < sizeof(MADTRecordHeader)) break; // a zero length record would loop forever
             if (header->type == MADT_TYPE_NMI) {
                 MADT_NMI* nmi = (MADT_NMI*)header;
                 // 0xFF targets all processors
@@ -269,6 +271,7 @@ void ioapic_init(void) {
 
     while (start < end) {
         MADTRecordHeader* header = (MADTRecordHeader*)start;
+        if (header->length < sizeof(MADTRecordHeader)) break; // a zero length record would loop forever
         if (header->type == MADT_TYPE_IOAPIC) {
             ioapic_rec = (MADT_IOAPIC*)header;
             break;
@@ -302,6 +305,7 @@ void ioapic_init(void) {
     start = (uint8_t*)(madt + 1);
     while (start < end) {
         MADTRecordHeader* header = (MADTRecordHeader*)start;
+        if (header->length < sizeof(MADTRecordHeader)) break; // a zero length record would loop forever
         if (header->type == MADT_TYPE_ISO) {
             MADT_ISO* iso = (MADT_ISO*)header;
             if (iso->global_system_interrupt >= gsi_base &&

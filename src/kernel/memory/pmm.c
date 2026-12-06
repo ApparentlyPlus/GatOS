@@ -320,9 +320,23 @@ pmm_status_t pmm_alloc(size_t size_bytes, uint64_t* out_phys) {
 }
 
 /*
+ * excluded - True if [start, end) touches an exclusion zone
+ */
+static bool excluded(uint64_t start, uint64_t end) {
+    for (uint32_t i = 0; i < exclusion_count; i++)
+        if (start < exclusions[i].end && exclusions[i].start < end) return true;
+    return false;
+}
+
+/*
  * free_order - Coalesce a block with its buddies and put it back (lock held)
  */
 static pmm_status_t free_order(uint64_t phys, uint32_t order) {
+    if (excluded(phys, phys + order_to_size(order))) {
+        LOGF("[PMM ERROR] Free: 0x%lx lies in an excluded range\n", phys);
+        return PMM_ERR_OUT_OF_RANGE;
+    }
+
     if (free_overlaps(phys, order)) {
         LOGF("[PMM ERROR] Double free at 0x%lx\n", phys);
         return PMM_ERR_DOUBLE_FREE;

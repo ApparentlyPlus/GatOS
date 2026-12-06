@@ -460,8 +460,9 @@ void sched_sleep(uint64_t ms) {
     if (!cur || !sched_on) return;
 
     bool iflag = intr_save();
+    uint64_t now = get_uptime_ms();
     cur->state = T_SLEEPING;
-    cur->wake_at = get_uptime_ms() + ms;
+    cur->wake_at = ms > UINT64_MAX - now ? UINT64_MAX : now + ms; // a huge ms means forever, not "wrap around to now"
 
     sched_yield();
     intr_restore(iflag);
