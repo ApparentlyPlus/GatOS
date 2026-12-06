@@ -19,6 +19,9 @@ This is the VMM's job, and it is, by a mile, the biggest file in the GatOS memor
 
 Before you read this chapter, I recommend a fresh read of Chapter 2, since a lot of the concepts explained there will be utilized here.
 
+>[!NOTE]
+>The code for this chapter lives in [`vmm.c`](/src/kernel/memory/vmm.c) and [`avl.c`](/src/klibc/avl.c), along with their headers.
+
 ## What's Wrong With the Physmap?
 
 Hey, that's actually a fair question. We already have every byte of RAM mapped, and getting at any of it is as simple as taking a physical address from the PMM and turning it into a virtual one with `PHYSMAP_P2V`. Why would we need yet another subsystem on top of that?
@@ -50,7 +53,7 @@ Say a VMM manages the range `[0x400000, 0x410000)`, it has never handed anything
 1. The VMM rounds the size up to whole pages, because the page tables only deal in whole pages. 4 bytes therefore become 4 KiB.
 2. It looks for the lowest free spot in its range that fits 4 KiB. Nothing is taken, so that's `0x400000`.
 3. It asks the PMM for a physical page. Let's say the PMM hands back `0x2A3000`.
-4. Virtual `0x400000` has no page tables behind it at all, so the VMM walks down from the PML4 index, into the PDPD, the PD and the PT. Whenever it hits an empty entry on the way in any of these levels, **it fills it with a fresh page from the PMM**, used as the next table down. Every table is reached through `PHYSMAP_P2V`, like everything else physical.
+4. Virtual `0x400000` has no page tables behind it at all, so the VMM walks down from the PML4, into the PDPT, the PD and the PT. Whenever it hits an empty entry on the way in any of these levels, **it fills it with a fresh page from the PMM**, used as the next table down. Every table is reached through `PHYSMAP_P2V`, like everything else physical.
 5. At the bottom, it writes one PT entry, `0x2A3000 | present | writable`.
 6. Finally, it writes down "`[0x400000, 0x401000)` is taken, writable, and it's my own RAM" somewhere it can find it again.
 
@@ -61,7 +64,7 @@ Every step on that list is a section of this chapter. Step 6 is the bookkeeping,
 >[!NOTE]
 > The VMMs in Linux or Windows do a lot more than this. They evict pages to disk (swap) when RAM runs out, share one physical page between several address spaces until someone writes to it (copy-on-write), and map files straight into memory (aka executable loading).
 >
-> GatOS does none of those yet. There's no disk driver to swap to, and copy-on-write only matters once processes can clone themselves. Both are on the list of future improvements at the bottom of [`vmm.h`](/src/kernel/memory/vmm.h).
+> GatOS does none of those yet. There's no disk driver to swap to, and copy-on-write only matters once processes can clone themselves. Both are on the list of future improvements at the bottom of [`vmm.h`](/src/kernel/memory/vmm.h). (Mapping files is out too, for the very good reason that GatOS doesn't have files.)
 
 ## Address Spaces
 
@@ -213,7 +216,7 @@ The right data structure depends on what we ask of that pile:
 >
 > A bitmap also wouldn't know where objects begin and end, or what flags they have. That is what we needed records for in the first place. So no.
 
-The obvious answer is a linked list sorted by `base`. Number 4 comes free with it, but everything else is a linear scan. A process with a few hundred objects (heap arenas, thread stacks, a few mapped buffers) pays a few hundred pointer chases on every lazy page fault. That doesn't sound like much, but page faults sit right on the hot path of a running program, and "a few hundred" grows with every thread.
+The obvious answer is a linked list sorted by `base`. Number 4 comes free with it, but everything else is a linear scan. A process with a few hundred objects (heap arenas from Chapter 9, thread stacks, a few mapped buffers) pays a few hundred pointer chases on every lazy page fault. That doesn't sound like much, but page faults sit right on the hot path of a running program, and "a few hundred" grows with every thread.
 
 A binary search tree, then, sorted by `base`, with `O(log n)` lookups. That sounds like it solves the problem.
 
@@ -658,7 +661,8 @@ static uint64_t unmap_one(uint64_t pt_root, uintptr_t virt, size_t* size) {
     // The higher half's PML4 entries are copied into every process, so those never go
     int floor = virt >= PHYSMAP_VIRTUAL_BASE ? 1 : 0;
     for (; l > floor && table_empty(path[l]); l--) {
-        pmm_free(PHYSMAP_V2P((uintptr_t)path[l]), PAGE_SIZE);
+        uint64_t table_phys = PHYSMAP_V2P((uintptr_t)path[l]);
+        if (table_phys >= kmem->kend) pmm_free(table_phys, PAGE_SIZE);
         path[l - 1][index_at(virt, l - 1)] = 0;
     }
 
@@ -672,6 +676,7 @@ static uint64_t unmap_one(uint64_t pt_root, uintptr_t virt, size_t* size) {
 * Once we find the mapping, we note the physical page and its size (4 KiB or 2 MiB) to return to the caller, then clear the entry.
 * `invlpg`. Then there is the TLB, the CPU's cache of recent translations. Clearing an entry in memory doesn't clear the TLB's copy of it. Until that copy gets evicted, the CPU would keep translating `virt` to a page we might have already handed to someone else. `flush_tlb` would fix that by throwing out *every* cached translation. `invlpg` is a single instruction that throws out just the one for `virt`, which is a lot cheaper when you're unmapping one page.
 * Then we walk back up. If the table we just cleared an entry in is now completely empty, nobody needs it anymore. Free it to the PMM, and clear the entry in the parent that pointed at it. Then check the parent, and so on.
+* Except for the page tables built at boot (Chapter 5). Those were carved out below `kend`, so they are part of the kernel's exclusion zone, and the PMM refuses to take them (Chapter 7). An empty one still gets unhooked from its parent, but it is not freed. Why not just leave it hooked up, ready for the next mapping in its range? Because the next mapping there could be a 2 MiB page, which goes straight into the parent's entry, and finds it taken. Losing a few boot tables, once each, is the cheaper deal.
 
 `table_empty` scans the 512 entries of a table for a present bit.
 
@@ -953,11 +958,13 @@ Since we've now seen every flag in action, here's who actually asks for what, st
 | --- | --- | --- |
 | Kernel heap arenas (Chapter 9) | `WRITE` | Plain kernel RAM. Not executable, not lazy. |
 | User thread stacks (Chapter 14) | `USER \| WRITE \| LAZY` | 64 KiB promised, a page or two used. |
-| HPET, LAPIC, I/O APIC, xHCI registers | `WRITE \| FOREIGN \| DEVICE` | Hardware. Not ours, never cached. |
+| HPET, LAPIC, I/O APIC, PCI config space, xHCI registers (Chapters 10 and 12) | `WRITE \| FOREIGN \| DEVICE` | Hardware. Not ours, never cached. |
 | ACPI tables above RAM (Chapter 10) | `FOREIGN` | Firmware data. Read-only and not ours. |
 | User code (Chapter 15) | `USER \| EXEC \| FOREIGN` | The kernel's own pages, lent to a process. |
+| User read-only data (Chapter 15) | `USER \| FOREIGN` | Also lent, and nobody gets to write to it. |
+| User data and BSS (Chapter 15) | `USER \| WRITE` | A fresh private copy for every process. |
 
-`EXEC` shows up exactly once. With NX on, everything else in that table is data the CPU will refuse to run.
+`EXEC` shows up exactly once in the kernel's own requests (a user program can also ask for it through a syscall, in Chapter 11). With NX on, everything else in that table is data the CPU will refuse to run.
 
 ## Lazy Memory and the Page Fault Handler
 

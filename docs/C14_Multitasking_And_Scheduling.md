@@ -166,6 +166,8 @@ By the time the user sees anything, a handful of processes already exist:
 | 3 | `dashboard` | The system monitor behind Ctrl+Shift+Esc |
 | 4 and up | `demo`, `donut`, ... | The user programs |
 
+That is the default `run.py` machine, which has no USB controller. Boot with an xHCI controller and its hotplug worker from Chapter 12 (a process of its own) takes PID 3, pushing everything after it up by one.
+
 PIDs 1 and 2 are special. We will see in a moment why `kernel_main` gets to be a thread at all.
 
 ## Threads
@@ -201,7 +203,7 @@ Most of these fields are the "everything about a thread that has to survive whil
 * `context` is a `cpu_context_t`, the same structure the interrupt stub builds on every interrupt. This holds every general purpose register, plus the instruction pointer, stack pointer and flags. This is where the thread's registers live while it waits.
 * `kstack` is the thread's own **kernel stack**, 16 KiB of it. Whenever this thread enters the kernel (through an interrupt or a system call), the kernel runs on this stack.
 * `ustack` is the thread's **user stack**, inside its process's address space. Kernel threads don't have one.
-* `fs_base` is the thread's TLS pointer, set through `SYS_SET_FS_BASE`. Since it is per thread, it has to be saved and restored with the rest.
+* `fs_base` is the thread's TLS (thread-local storage) pointer, where each thread keeps its own copy of per-thread variables, set through `SYS_SET_FS_BASE`. Since it is per thread, it has to be saved and restored with the rest.
 * `fpu` is where the thread's FPU and SSE registers go, in the area we sized and aligned for exactly this.
 * `wake_at` and `sleep_node` are for sleeping. `rnext` links the thread into whichever queue it is waiting in.
 
@@ -541,13 +543,16 @@ void sched_sleep(uint64_t ms) {
     if (!cur || !sched_on) return;
 
     bool iflag = intr_save();
+    uint64_t now = get_uptime_ms();
     cur->state = T_SLEEPING;
-    cur->wake_at = get_uptime_ms() + ms;
+    cur->wake_at = ms > UINT64_MAX - now ? UINT64_MAX : now + ms; // a huge ms means forever, not "wrap around to now"
 
     sched_yield();
     intr_restore(iflag);
 }
 ```
+
+The odd-looking line guards against a silly-but-legal request. `sched_sleep(UINT64_MAX)` means "sleep forever", but `now + ms` would wrap around to a moment in the *past*, and the thread would wake right away. Saturating at `UINT64_MAX` keeps "forever" meaning forever.
 
 `sched_yield` is just `int $32` (the timer's vector, raised by software), which runs exactly the same path as a timer tick. A thread giving up the CPU early and a thread losing it at the end of its quantum look the same to the scheduler.
 
@@ -569,7 +574,7 @@ while (sn) {
 }
 ```
 
-Since the tree is sorted, the loop stops at the first thread that isn't due yet. If a hundred threads are sleeping and none is due, that costs one comparison. Two threads with the same `wake_at` are told apart by their TID in the comparison function, since a tree can't hold two equal keys.
+Since the tree is sorted, the loop stops at the first thread that isn't due yet. If a hundred threads are sleeping and none is due, that costs one comparison. Two threads with the same `wake_at` are told apart by their TID (thread ID) in the comparison function, since a tree can't hold two equal keys.
 
 >[!NOTE]
 >`int $32` sends the dispatcher down the hardware interrupt path, which ends with an EOI to the LAPIC. A software interrupt never set a bit in the LAPIC's In-Service Register, leaving this EOI with nothing to clear. This is harmless, since a thread only ever yields when no real interrupt is in service. Still, it is the kind of thing worth knowing about before it surprises you.
@@ -599,7 +604,7 @@ Tickless operation broke that. On an idle system, here is what one second looks 
 2. We pick the idle thread and arm the timer for one second later. The core sleeps. That's one switch to idle.
 3. A second later, the cycle repeats.
 
-That's one busy switch and one idle switch per second. The dashboard showed **50%** on a machine doing practically nothing. The busiest idle machine in history. I only caught it when I ran GatOS under KVM with the host CPU, since plain QEMU has no TSC-deadline timer and falls back to the periodic tick, where the counting happens to work.
+That's one busy switch and one idle switch per second. The dashboard showed **50%** on a machine doing practically nothing. The busiest idle machine in history. I only caught it when I ran GatOS under KVM (Linux's hardware virtualization, which lets QEMU run GatOS on the real CPU) with the host CPU, since plain QEMU has no TSC-deadline timer and falls back to the periodic tick, where the counting happens to work.
 
 The counters now measure time instead. Every time the scheduler runs, we charge the nanoseconds since the last switch to whoever was running:
 
@@ -637,7 +642,9 @@ There's one more case worth thinking through. What if the wakeup arrives after t
 
 This works out, thanks to that `if` at the top of the scheduler. The thread's state is `READY` now, not `RUNNING`. We don't add it to the queue a second time (it is already there), and it runs again on its next turn. No wakeup lost, and no thread in the queue twice.
 
-Calling `sched_add` from an interrupt handler is safe in general, since on a single core, an interrupt handler runs with interrupts off. Nothing can interrupt the handler halfway through changing the queue. The scheduler itself only runs from an interrupt too.
+Calling `sched_add` from an interrupt handler is safe in general, since on a single core, an interrupt handler runs with interrupts off. Nothing can interrupt the handler halfway through changing the queue. The scheduler itself only runs from an interrupt too. 
+
+Notice that "interrupts are off" is doing the job of a lock here. That is only true with one core, and it is the main reason Chapter 16 rebuilds the scheduler instead of just adding cores to it.
 
 ## Dying
 
@@ -797,7 +804,7 @@ else set_cr0_ts();
 >Lazy FPU only works because the kernel never touches the FPU itself. Every kernel file is compiled with `-mno-sse` and friends, except `klibc/stdio.c`, since it needs floating point to print `%f`. I checked the compiled kernel. That file only touches FPU registers while actually formatting a float, something the kernel never does. If kernel code used the FPU behind the scheduler's back, it would silently overwrite whichever thread owned it.
 
 >[!NOTE]
->Linux and Windows moved away from lazy FPU switching in 2018, after a CPU bug called LazyFP (a cousin of Spectre) showed that a thread could speculatively read registers that still held another thread's FPU state. They now save and restore the FPU eagerly on every switch. For a hobby kernel, the lazy version is still the more interesting one to learn from.
+>Linux and Windows have moved away from lazy FPU switching. Linux had already made eager switching the default in 2016, since modern CPUs save and restore the FPU fast enough, and in 2018 a CPU bug called LazyFP (a cousin of Spectre) sealed the deal, by showing that a thread could speculatively read registers that still held another thread's FPU state. Both now save and restore the FPU eagerly on every switch. For a hobby kernel, the lazy version is still the more interesting one to learn from.
 
 ## The Dashboard
 

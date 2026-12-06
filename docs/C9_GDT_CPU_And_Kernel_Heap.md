@@ -16,6 +16,9 @@ This chapter smooths out all three, in the order `kernel_bootstrap()` runs them,
 
 By the end of this chapter, the memory subsystem is finally complete.
 
+>[!NOTE]
+>The code for this chapter lives in [`gdt.c`](/src/arch/x86_64/cpu/gdt.c), [`cpu.c`](/src/arch/x86_64/cpu/cpu.c) and [`heap.c`](/src/kernel/memory/heap.c), along with their headers.
+
 ## What's Wrong With the Boot GDT?
 
 Here is the GDT from Chapter 3 again, in all its glory:
@@ -63,7 +66,7 @@ User data at index 3 is `3 * 8 = 0x18`, and because it is meant to be used from 
 
 Two things about this table look odd at first.
 
-The first is that user data comes before user code. Most tutorials put code first, but GatOS cannot, because of the `syscall` instruction we will set up in Chapter 11. A syscall is how a user program asks the kernel to do something for it (open a file, print a line, and so on). The `syscall` instruction jumps into the kernel, and its partner `sysret` jumps back out. We'll see a lot more of it later in this chapter. When a program returns from a syscall, the CPU does not read selectors from anywhere sensible.
+The first is that user data comes before user code. Most tutorials put code first, but GatOS cannot, because of the `syscall` instruction we will set up in Chapter 11. A syscall is how a user program asks the kernel to do something for it (print a line, read a key, start a thread, and so on). The `syscall` instruction jumps into the kernel, and its partner `sysret` jumps back out. Chapter 11 is all about them, but we'll get a sneak peek at the end of this chapter. When a program returns from a syscall, the CPU does not read selectors from anywhere sensible.
 
 It takes one base value from an MSR called `STAR` (another one of those model specific registers, like `IA32_EFER` from Chapter 3) and *computes* them, with user data at base + 8 and user code at base + 16. That arithmetic only works if data sits right before code. This is the order. It is not up for discussion.
 
@@ -73,7 +76,7 @@ The second is that the TSS takes two slots. We will see why in a moment.
 
 ### Building an Entry
 
-A GDT entry has the same scattered layout as an IDT entry, and for the same reason: 30 years of backwards compatibility.
+A GDT entry has the same scattered layout as an IDT entry, and for the same reason: four decades of backwards compatibility.
 
 ```c
 typedef struct {
@@ -367,7 +370,7 @@ The difference between the first and the last question caused the NX bug in Chap
 >[!NOTE]
 > While writing this chapter, I found two more of these bits were wrong. `CF_AVX2` existed (the dashboard even had a label for it), but nothing ever set it. Every CPU in the world "didn't have" AVX2.
 >
-> The core count was also off, reading the wrong register in one path and the wrong topology level in the other. Leaf `0xB` describes the CPU level by level (threads in a core, then cores in a package). Because the code only read level 0, a 4-core CPU with 2 threads per core reported "2". It now walks the levels until it finds the core level, and reports all 4 on QEMU with `-smp 4,cores=2,threads=2`.
+> The core count was also off, reading the wrong register in one path and the wrong topology level in the other. Leaf `0xB` describes the CPU level by level (threads in a core, then cores in a package). Because the code only read level 0 (threads per core), any CPU with 2 threads per core reported "2", no matter how many cores it had. It now walks the levels until it finds the core level, which counts every logical processor in the package, and reports all 4 on QEMU with `-smp 4,cores=2,threads=2`.
 
 ## What `cpu_init` Turns On
 
@@ -785,7 +788,7 @@ static blk_hdr_t* find_free_block(heap_t* heap, size_t size) {
 }
 ```
 
-We start at the bin our request belongs to. A block in that same bin might still be too small (a 100 byte request and a 70 byte block both live in bin 2), so we check each one. The moment we move up to a higher bin, however, every block in it is bigger than anything in ours. The first one we see fits. In practice, the search is a couple of pointer reads.
+We start at the bin our request belongs to. A block in that same bin might still be too small (a 112 byte request and an 80 byte block both live in bin 2), so we check each one. The moment we move up to a higher bin, however, every block in it is bigger than anything in ours. The first one we see fits. In practice, the search is a couple of pointer reads.
 
 The last bin is the exception. It has no upper limit and holds everything from 512 KiB up, so it really does need the size check. Huge allocations are rare enough that nobody minds.
 
@@ -986,7 +989,7 @@ The first is that `kmalloc` never returns `NULL` for a real request. (`kmalloc(0
 
 One loud panic, right where the memory ran out, is a lot easier to debug. `kcalloc` and `krealloc` do return `NULL`, for the few callers that really can recover (and `kcalloc` checks `nmemb * size` for overflow first, so that `kcalloc(2^62, 8)` does not quietly become a tiny allocation).
 
-The second is that there is one lock for the whole heap. `kheap_lock` is a plain spinlock, and it also turns interrupts off while it is held. This makes `kmalloc` safe to call from an interrupt handler. A single core can never deadlock on it.
+The second is that there is one lock for the whole heap. `kheap_lock` is a plain spinlock, and it also turns interrupts off while it is held. This makes `kmalloc` safe to call from an interrupt handler. A single core can never deadlock on it. Many cores, on the other hand, would spend their days queueing for it, which is one of the reasons Chapter 16 plans to replace this heap altogether.
 
 Notice also where the heap *itself* lives:
 
