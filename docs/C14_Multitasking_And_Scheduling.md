@@ -588,6 +588,8 @@ On CPUs with the TSC-deadline timer, the scheduler instead decides, every time i
 * If the next thread is a real one, the deadline is the end of its 10 ms quantum, or the next sleeper's wake-up time if that is sooner.
 * If the next thread is the idle thread, there is no quantum to enforce. The deadline is the next sleeper's wake-up time. If nobody is sleeping at all, the timer is switched off completely. The core sleeps until some other interrupt (a key, a USB event) arrives.
 
+Turning a wake-up time into a TSC deadline is one multiplication, milliseconds times `tsc_tpm`. A thread that asked to sleep "forever" (`sched_sleep(UINT64_MAX)`) makes that product overflow and wrap around to a deadline in the past. A deadline in the past fires right away. The scheduler runs, computes the same broken deadline, and it fires right away again, an interrupt storm on an otherwise idle machine. So the conversion (`deadline_in` in [`timers.c`](/src/kernel/sys/timers.c)) checks first, and answers "never" when the result would not fit. A sleeper that far away is treated just like no sleeper at all.
+
 That's called **tickless** operation. On an idle GatOS with the dashboard open, the timer fires once per second (for the dashboard's redraw), and that is it. With the dashboard closed, it doesn't fire at all.
 
 ### Measuring CPU Usage

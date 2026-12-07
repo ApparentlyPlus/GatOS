@@ -1,6 +1,6 @@
 # Chapter 15: Userspace and the C Library
 
-I was trying to think of something witty to write here, but alas, I have run dry. Please excuse the unexcusable. It's on me. I do have a question though.
+I was trying to think of something witty to write here, but alas, I have run dry. Please excuse the inexcusable. It's on me. I do have a question though.
 
 Have you ever pondered what happens when a C program calls `printf("%d\n", 42)`?
 
@@ -294,11 +294,17 @@ Going the other way, `scanf` needs a similar trick. Reading one character at a t
 ```c
 if (rhead == rtail) {
     ulock_release(&rlock);
-    int64_t n = syscall_read(rbuf, sizeof(rbuf));
+    ulock_acquire(&rfill);
+    // ...
+    char tmp[sizeof(rbuf)];
+    int64_t n = syscall_read(tmp, sizeof(tmp));
     ulock_acquire(&rlock);
     // ...
+    memcpy(rbuf, tmp, (size_t)n);
     rhead = 0;
     rtail = (size_t)n;
+    // ...
+    ulock_release(&rfill);
 }
 // ...
 int ch = (unsigned char)rbuf[rhead++];
@@ -306,7 +312,9 @@ int ch = (unsigned char)rbuf[rhead++];
 
 Since the TTY's line discipline hands over a whole line at once (in canonical mode), a single `SYS_READ` usually returns an entire line. `scanf` then picks through it character by character, without bothering the kernel again.
 
-Notice that the lock is released *before* the read. `SYS_READ` can block for as long as the user takes to type. Holding a lock while blocked would freeze every other thread that wanted to read.
+Notice that `rlock` is released *before* the read. `SYS_READ` can block for as long as the user takes to type, and a thread that just wants the next character of a line already in the buffer should not have to wait for that. That opens a gap, though. Two threads can find the buffer empty together and both start a read. The first line arrives, and the first thread starts handing it out. 
+
+Then the second line lands right on top of it, mid-`scanf`. The second lock, `rfill`, closes the gap: only one thread refills at a time, and anyone else who finds the buffer empty waits for that thread's line instead of starting a read of their own. For good measure, the kernel writes into `tmp` on the reader's own stack, so `rbuf` only ever changes while `rlock` is held.
 
 `scanf` itself is a small format parser that supports what the demos need (`%d`, `%s`, `%c` and friends), plus scansets like `%99[^\n]`, "up to 99 characters that are not a newline". That is how the demo reads a whole name, spaces included.
 
@@ -498,7 +506,7 @@ mask 0x000fffffffffffff:       keeps mantissa hi,  keeps  mantissa lo  ✓
 
 This fix keeps the low word, like `__HI` always did. `asinh`, `acosh` and `atanh` call `log1p` internally. They were wrong too, and are all fixed with it.
 
-The third was `sqrt`, off by up to 3 ulp. That was strange. A square root is one of the few operations IEEE 754 requires to be *correctly rounded*, exactly the nearest double to the true value, every time. A look at the code explained it:
+The third was `sqrt`, off by up to 3 ulp. That was strange. A square root is one of the few operations IEEE 754 (the standard that defines floating point math) requires to be *correctly rounded*, exactly the nearest double to the true value, every time. A look at the code explained it:
 
 ```c
 i = 0x5fe6eb50c7b537a9 - (i >> 1);
@@ -737,7 +745,7 @@ uint64_t spent = syscall_time_ns() - frame_start;
 if (spent < FRAME_NS) syscall_sleep((FRAME_NS - spent) / 1000000);
 ```
 
-Drawing a frame takes well under a millisecond, so the donut now spends almost all of its time asleep. On the dashboard, the CPU went from 100% to about 4%. This donut looks exactly the same.
+Drawing a frame takes well under a millisecond, so the donut now spends almost all of its time asleep. On the dashboard, the CPU went from 100% to about 4%. The donut looks exactly the same.
 
 ## Putting It All Together
 
@@ -767,6 +775,6 @@ Instead, let's do something different and follow one frame of the donut through 
 
 That is every chapter of this book, in about a millisecond.
 
-Think about what we have so far. GatOS can now run programs that print, read, allocate memory, do floating point math and draw on the screen, each in its own address space, on its own TTY, while sharing one core. This is the end of our technical run. Anything we do from now is some comkbination of implementing further parsers and interpreters (like AML for ACPI), extending driver support, or adding new drivers in the kernel and wiring them up to syscalls.
+Think about what we have so far. GatOS can now run programs that print, read, allocate memory, do floating point math and draw on the screen, each in its own address space, on its own TTY, while sharing one core. This is the end of our technical run. Anything we do from now on is some combination of implementing further parsers and interpreters (like AML for ACPI), extending driver support, or adding new drivers in the kernel and wiring them up to syscalls.
 
 It's been awesome, but before I bid you goodbye, I think we need one last chapter to step back from the code and talk about the bigger picture, for our sanity. Next chapter will be the final one, and we'll introspectively look at what we've built as a whole. Every good thing eventually comes to an end.

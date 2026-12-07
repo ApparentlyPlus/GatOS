@@ -20,6 +20,9 @@ timer_init();
 
 We need a new subsystem / driver for each of them, especially the timers.
 
+>[!NOTE]
+>The code for this chapter lives in [`acpi.c`](/src/kernel/sys/acpi.c), [`apic.c`](/src/kernel/sys/apic.c) and [`timers.c`](/src/kernel/sys/timers.c), along with their headers.
+
 ## Why We Need a Map
 
 Think back to Chapter 4, when we set up the serial port. We wrote to port `0x3F8` and that was it. We never had to look that address up anywhere, because COM1 has lived at `0x3F8` since the original IBM PC in 1981. The PIC is the same story at `0x20` and `0xA0`, and so is the old timer chip at `0x40` that we will meet later in this chapter. Those addresses are burned into every PC ever made.
@@ -358,7 +361,7 @@ Each candidate gets the same two-step treatment as the root table. We map its he
 Pay attention to the `kstrncmp` with a length of 4. Signatures are *not* null terminated (I had lots of fun with this). `"APIC"` is followed directly by the `Length` field. A plain `kstrcmp` would keep reading into it.
 
 >[!NOTE]
->Watch out for the names, they are a classic ACPI trap. The table everyone calls the **MADT** has the signature `"APIC"`, while the one everyone calls the **FADT** has the signature `"FACP"`. GatOS uses the FADT for shutting the machine down and rebooting, in `power.c`. We will get to it in a later chapter.
+>Watch out for the names, they are a classic ACPI trap. The table everyone calls the **MADT** has the signature `"APIC"`, while the one everyone calls the **FADT** has the signature `"FACP"`. GatOS uses the FADT for shutting the machine down and rebooting, in `power.c`. We will get to it in Chapter 15.
 
 We can now ask the firmware about anything it wrote down. Interrupts are first.
 
@@ -936,7 +939,7 @@ The PIT (the Intel 8253/8254) is the oldest of the bunch. Its input frequency is
 >[!NOTE]
 >That weird number comes from the original IBM PC, which had a single crystal on the board, running at 14.31818 MHz. That is four times the frequency of the NTSC color TV signal, because the PC also had to be able to drive a TV. To save a part, everything else was derived from that one crystal by dividing it down, and dividing it by 12 gives 1.193182 MHz.
 >
->Fifty years later, we are still counting time in units of an American color TV signal. Fascinating and riveting information, I am sure.
+>More than forty years later, we are still counting time in units of an American color TV signal. Fascinating and riveting information, I am sure.
 
 The PIT has three channels. We only use channel 0. Each channel counts down from a 16-bit value at that fixed rate, and we program it through I/O ports, with `0x43` as the command port and `0x40` as channel 0's data port:
 
@@ -1320,7 +1323,7 @@ The TSC path is the obvious one. The HPET path has an odd `q` and `r` in it, whe
 
 We split 10^12 by the period into a quotient `q` and a remainder `r`, where `10^12 = q * period + r`. Then `ms * 10^12 / period` becomes `ms * q + ms * r / period`, and neither product gets anywhere near overflowing. The remainder term matters for periods that do not divide 10^12 evenly, like that 69,841,279 fs from real hardware.
 
-`sleep_us` is the same idea at microsecond resolution, minus the scheduler path. Sleeping for a few microseconds is not worth a context switch. It always spins.
+`sleep_us` is the same idea at microsecond resolution, minus the scheduler path. Sleeping for a few microseconds is not worth a context switch. It always spins. Its PIT fallback has one extra wrinkle. The PIT's counter is only 16 bits wide, which at 1.193182 MHz is about 54 ms. A longer wait, crammed into 16 bits, would silently wrap around into a much shorter one, so `sleep_us` waits in pieces of at most 50 ms instead.
 
 Uptime is even easier. In milliseconds, it is just TSC ticks since `timer_init`, divided by ticks per millisecond:
 
@@ -1369,6 +1372,6 @@ By the time `apic_init` returns, the PIC has been remapped out of the exception 
 
 The EOI finally makes sense too. Every hardware interrupt marks itself "in service" in the LAPIC, and holds back everything of equal or lower priority until the EOI clears it.
 
-And this, ladies and gentlement, completes 70% of the kernel. Now that the kernel can listen, we give it something to listen to. User programs will talk to the kernel through the `syscall` instruction, and the keyboard will become the first device in the system with a real, unmasked I/O APIC pin.
+And this, ladies and gentlemen, completes 70% of the kernel. Now that the kernel can listen, we give it something to listen to. User programs will talk to the kernel through the `syscall` instruction, and the keyboard will become the first device in the system with a real, unmasked I/O APIC pin.
 
 You also shouldn't forget that we still have no real console or TTY, just the crash console. Don't worry, keyboard support is the first step in that regard. We are in the endgame now.
