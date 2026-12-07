@@ -701,7 +701,7 @@ static bool enum_dev(xhci_hc_t *hc, uint8_t p, uint8_t spd, uint32_t route_strin
             LOGF("[XHCI] slot %u: failed to get hub descriptor\n", s->id);
             goto fail;
         }
-        s->hub_num_ports = hc->scratch[2];
+        s->hub_num_ports = hc->scratch[2] > 15 ? 15 : hc->scratch[2];
         uint16_t hub_chars = hc->scratch[3] | (hc->scratch[4] << 8);
         LOGF("[XHCI] Hub slot %u has %u ports\n", s->id, s->hub_num_ports);
 
@@ -1238,6 +1238,7 @@ bool xhci_init(void) {
         if (ms < PAGE_SIZE) ms = PAGE_SIZE;
         if (vmm_alloc(NULL, ms, VM_FLAG_WRITE | VM_FLAG_FOREIGN | VM_FLAG_DEVICE, (void *)pci->bar0_phys, (void **)&hc->cap) != VMM_OK) {
             LOGF("[XHCI] failed to map BAR0 for %02x:%02x.%x\n", pci->bus, pci->dev, pci->func);
+            kfree(hc);
             continue;
         }
 
@@ -1254,6 +1255,8 @@ bool xhci_init(void) {
         bios_handoff(hc, pci);
         if (!reset_hc(hc)) {
             LOGF("[XHCI] controller reset failed for %02x:%02x.%x\n", pci->bus, pci->dev, pci->func);
+            vmm_free(NULL, hc->cap);
+            kfree(hc);
             continue;
         }
         spinlock_init(&hc->lock, "xhci_evts");

@@ -967,6 +967,9 @@ static int next_char = -1;
 // Zero-initialized in .user_bss == unlocked.
 static ulock_t rlock;
 
+// Held by the one thread refilling rbuf, so two readers never fill it at once
+static ulock_t rfill;
+
 int u_getchar(void) {
     ulock_acquire(&rlock);
 
@@ -981,17 +984,23 @@ int u_getchar(void) {
     // Buffer empty: release the lock before blocking in the kernel, then refill.
     if (rhead == rtail) {
         ulock_release(&rlock);
-        int64_t n = syscall_read(rbuf, sizeof(rbuf));
+        ulock_acquire(&rfill);
         ulock_acquire(&rlock);
-        if (n <= 0) {
-            ulock_release(&rlock);
-            return -1;
-        }
-        // Only update indices if another thread hasn't already filled the buffer.
         if (rhead == rtail) {
+            ulock_release(&rlock);
+            char tmp[sizeof(rbuf)];
+            int64_t n = syscall_read(tmp, sizeof(tmp));
+            ulock_acquire(&rlock);
+            if (n <= 0) {
+                ulock_release(&rlock);
+                ulock_release(&rfill);
+                return -1;
+            }
+            memcpy(rbuf, tmp, (size_t)n);
             rhead = 0;
             rtail = (size_t)n;
         }
+        ulock_release(&rfill);
     }
 
     if (rhead == rtail) {

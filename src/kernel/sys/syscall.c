@@ -191,7 +191,7 @@ void syscall_dispatcher(cpu_context_t* regs) {
             }
 
             // Don't allow reading more than 4096 bytes at once to prevent abuse
-            // The TTY buffer is only 1024 bytes anyway, so this is more than enough
+            // The TTY buffer is only 4096 bytes anyway, so this is more than enough
             if (count > 4096) count = 4096;
             if (!vmm_check_buffer(current->process->vmm, buf, count, VM_FLAG_USER | VM_FLAG_WRITE)) {
                 LOGF("[SYSCALL] SYS_READ: invalid buffer 0x%lx (len: %zu) from '%s'\n", (uintptr_t)buf, count, current->name);
