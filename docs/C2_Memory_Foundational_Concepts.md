@@ -8,6 +8,9 @@ In this chapter, we’ll dive into Virtual and Physical Memory, Paging, the High
 
 The last thing we want is to set everything up in a way that forces a complete rewrite later (I'm looking at you, [u/BillyZeim](https://github.com/Billyzeim/)).
 
+>[!NOTE]
+>This chapter is all theory, so there is no code to point at yet. Its ideas turn into code over Chapters 3 to 5, and the few constants it shows live in [`paging.h`](/src/arch/x86_64/memory/paging.h).
+
 ## What is Physical Memory?
 
 When we talk about *physical memory*, we are referring to the actual hardware component of a computer system used for temporary data storage: **Random Access Memory (RAM)**. These are the physical chips installed on the motherboard or memory modules (DIMMs) that store data and machine code currently being used by the CPU.
@@ -28,7 +31,7 @@ For example, if the CPU instructs, "read the byte at address `0x1000`," the memo
 >[!IMPORTANT]
 >This is a simplified explanation. In reality, modern systems are more complex:
 >* **Caching:** The CPU first checks its high-speed caches. If the data is found there (a cache hit), it avoids a slower access to main physical memory.
->* **Memory Management Unit (MMU):** Modern CPU do not work with physical addresses directly. Instead, they work with *virtual addresses\**. A hardware component called the MMU translates these virtual addresses into physical addresses on-the-fly. This is the foundation of modern memory management.
+>* **Memory Management Unit (MMU):** Modern CPUs do not work with physical addresses directly. Instead, they work with *virtual addresses\**. A hardware component called the MMU translates these virtual addresses into physical addresses on-the-fly. This is the foundation of modern memory management.
 >* **Burst Transfers:** Modern memory systems transfer data in blocks (bursts) rather than single bytes for efficiency.
 >
 > **We will talk about virtual addresses in depth later on in this document.*
@@ -112,7 +115,7 @@ A segment descriptor is an 8-byte data structure that describes a single segment
 ### Purpose and Importance:
 
 *   **Centralized Management:** The GDT provides the OS with a single, secure table to define all memory segments available to the system.
-*   **Hardware Enforcement:** The CPU hardware consults the GDT on every memory access, enforcing the protection rules defined by the OS. This prevents user applications from accessing kernel memory or executing data as code.
+*   **Hardware Enforcement:** The CPU checks the GDT whenever a segment register is loaded, then enforces the cached rules on every memory access through that segment. This prevents user applications from accessing kernel memory or executing data as code.
 *   **Privilege Separation:** The DPL field is crucial for implementing the separation between kernel mode (ring 0) and user mode (ring 3).
 
 >[!IMPORTANT]
@@ -208,8 +211,8 @@ The translation from a virtual address (used by the program) to a physical addre
 > **This is a simplified, high-level overview of how page table translation works.** In reality, the process is more complex and often involves 3, 4, or even 5 levels of page tables. We’ll explore these details later in this document.
 
 4. **Check Permissions and Presence:** The MMU checks the PTE's control bits.
-    * If the page is not allowed to be written to but the operation is a write, it triggers a segmentation fault.
-    * If the **Present Bit** is 0, the page is not in RAM (it's on disk). This triggers a **page fault**, forcing the OS to load the page from disk into a free frame.
+    * If the page is not allowed to be written to but the operation is a write, it triggers a **page fault** (which Unix-like systems then report to the program as the infamous *segmentation fault*).
+    * If the **Present Bit** is 0, the page is not in RAM. Maybe it was swapped out to disk, maybe it was never mapped at all. Either way, this also triggers a **page fault**, and the OS decides what to do: load the page from disk into a free frame, or tell the program it touched something it shouldn't have.
 
 5. **Form the Physical Address:** If all checks pass, the MMU takes the **PFN** from the PTE and combines it with the original **page offset** to form the final physical address.
 
@@ -296,15 +299,15 @@ Let's translate virtual address `0x00402010`:
 
 1.  **Split the address:** 
     - Directory Index: `0x001` (bits 22-31)
-    - Table Index: `0x004` (bits 12-21)  
+    - Table Index: `0x002` (bits 12-21)  
     - Offset: `0x010` (bits 0-11)
 
 2.  **Translation steps:**
     - CPU reads CR3 to find Page Directory physical address
-    - Uses index `0x001` to find PDE #1
+    - Uses index `0x001` to find PDE (Page Directory Entry) #1
     - PDE #1 points to physical address of Page Table #1
-    - Uses index `0x004` to find PTE #4 in that table
-    - PTE #4 contains physical frame address (e.g., `0x0000C000`)
+    - Uses index `0x002` to find PTE #2 in that table
+    - PTE #2 contains physical frame address (e.g., `0x0000C000`)
     - Final physical address: `0x0000C000 + 0x010 = 0x0000C010`
 
 This shows how the seemingly contiguous virtual address `0x00402010` actually maps to a completely different, non-contiguous physical location.
@@ -344,7 +347,7 @@ A 64-bit virtual address (though typically only 48 bits are used) is split into 
 * **PT Index (9 bits):** Selects which entry in the PT to use (2^9 = 512 possibilities). This entry points to the physical frame.
 * **Offset (12 bits):** Locates the specific byte within the 4 KB physical page frame (2^12 = 4,096 bytes).
 
-The translation works as a four-step lookup:
+The translation works as four table lookups, plus one final addition:
 1. The CPU uses the **PML4 Index** to find the correct PML4 Entry, which points to a PDPT.
 2. The CPU uses the **PDPT Index** to find the correct PDPT Entry, which points to a PD.
 3. The CPU uses the **PD Index** to find the correct PD Entry, which points to a PT.
@@ -353,17 +356,18 @@ The translation works as a four-step lookup:
 
 ### Control Registers and Enabling Paging:
 
-Paging in 64-bit mode is controlled by the same **CR0** and **CR3** control registers, but with additional model-specific registers (MSRs).
+Paging in 64-bit mode is controlled by the same **CR0** and **CR3** control registers, plus **CR4** and a model-specific register (MSR) called EFER.
 
 * **CR3 (Page Directory Base Register):** This register contains the *physical* address of the current process's PML4 (highest level page table). The CPU uses this as the starting point for all translations.
 * **CR0 (Control Register 0):** Bit 31 (the PG bit) must be set to enable paging.
-* **EFER MSR:** The Long Mode Enable (LME) bit must be set along with PG to activate 64-bit paging.
+* **CR4 (Control Register 4):** Bit 5 (the PAE bit) must be set. 4-level paging is really an extension of the older 32-bit PAE paging scheme, which is where the 8-byte entries come from.
+* **EFER MSR:** The Long Mode Enable (LME) bit must be set *before* PG to activate 64-bit paging.
 
 **To enable 64-bit paging, the kernel must:**
 1. **Identity map** the necessary code and data structures for the initial transition.
-2. Configure at least one PML4 and its corresponding PDPs, PDs, and PTs for the identity map.
+2. Configure at least one PML4 and its corresponding PDPTs, PDs, and PTs for the identity map.
 3. Load the physical address of the PML4 into the `CR3` register.
-4. Set the PG bit in `CR0` and the LME bit in the EFER MSR to activate 64-bit paging mode.
+4. Set the PAE bit in `CR4`, then the LME bit in the EFER MSR, and finally the PG bit in `CR0`. Paging flips on in 64-bit mode the moment that last bit is set.
 
 ### Example
 
@@ -427,7 +431,7 @@ This is precisely why we need an **identity map** for this critical transition. 
 
 Before enabling paging, the CPU executes instructions directly from a specific physical address within this range, say `0x00100000`. The purpose of the identity map is to ensure that the moment paging is enabled, the virtual address `0x00100000` translates *directly* back to the physical address `0x00100000`.
 
-More formally, if the kernel occupies the physical memory range `[0x0, KPHYS_END]`, an identity map defines a corresponding virtual address range `[0x0, KVIRT_END] = [0x0, KPHYS_END]`, where every virtual address within it is mapped to its identical physical address. Through the page tables, we enforce the rule that for any address in this range, `virt = phys`. This guarantees that the CPU, immediately after switching to virtual memory, can continue to access the kernel's code and data at their original locations without causing a fault.
+More formally, if the kernel occupies the physical memory range `[0x0, KPHYS_END]`, an identity map defines the identical virtual address range `[0x0, KPHYS_END]`, where every virtual address within it is mapped to its identical physical address. Through the page tables, we enforce the rule that for any address in this range, `virt = phys`. This guarantees that the CPU, immediately after switching to virtual memory, can continue to access the kernel's code and data at their original locations without causing a fault.
 
 Without it, the instruction pointer would immediately jump to a virtual address with no defined mapping, causing a page fault.  This provides a stable bridge, allowing the code that enabled paging to continue running without interruption before any more complex virtual memory layouts are established.
 
@@ -448,7 +452,7 @@ While an identity map is a necessary tool for the transition to paging, relying 
 >[!NOTE]
 > Placing the kernel at `0xFFFFFFFF80000000` offers a significant advantage: it enables the use of a efficient code model for the kernel known as the `-mcmodel=kernel` code model (GCC flag). 
 >
-> This model assumes that all code and statically defined data will be located in the top 2GB of the virtual address space. The key benefit is that instructions can use 32-bit signed immediate displacements for addressing, which are smaller and faster, while still being able to reach any address within that 2GB window relative to the instruction pointer (RIP-relative addressing). 
+> This model assumes that all code and statically defined data will be located in the top 2GB of the virtual address space. The key benefit is that the address of any kernel symbol fits in a 32-bit *sign-extended* immediate (`0xFFFFFFFF80000000` is just `0x80000000` with the sign bit copied upwards), so instructions can encode it directly, and RIP-relative addressing can reach any of it from anywhere in the kernel. 
 >
 > This is more efficient than needing to load full 64-bit addresses for every memory reference.
 
@@ -468,8 +472,8 @@ The higher-half model elegantly solves these problems by segregating the address
 
 This separation yields critical benefits:
 
-*  **Strong Memory Protection:** A userspace application can only manipulate addresses in the lower half. Any attempt to access the kernel's higher half without privilege will trigger a page fault. Similarly, a null pointer dereference (`0x0`) in userspace will correctly trigger a segmentation fault, as that virtual page is unmapped, instead of silently corrupting the kernel.
-*  **Efficient Context Switching:** When switching from one user process to another, the operating system can perform a "context switch" by simply loading the new process's page directory. The kernel's mappings remain unchanged and accessible, allowing the kernel code to run uninterrupted without needing to remap itself for each process.
+*  **Strong Memory Protection:** A userspace application can only manipulate addresses in the lower half. Any attempt to access the kernel's higher half without privilege will trigger a page fault. Similarly, a null pointer dereference (`0x0`) in userspace will correctly trigger a page fault, as that virtual page is unmapped, instead of silently corrupting the kernel.
+*  **Efficient Context Switching:** When switching from one user process to another, the operating system can perform a "context switch" by simply loading the new process's top-level page table (its PML4) into `CR3`. The kernel's mappings remain unchanged and accessible, allowing the kernel code to run uninterrupted without needing to remap itself for each process.
 *  **Simpler Virtual Memory Management:** The kernel has a single, predictable virtual address for its own code and data, regardless of which user process is currently active. This greatly simplifies memory management within the kernel itself.
 
 >[!IMPORTANT]
@@ -603,7 +607,7 @@ Also remember how I mentioned that this `1GB` fixed mapping gives a lot of leewa
 
 All kernel sections (`.text`, `.data`, etc.) reside within the physical range `[KPHYS_START, KPHYS_END]` and, consequently, the virtual range `[KVIRT_START, KVIRT_END]`. However, our page tables have already mapped the entire larger range up to `KERNEL_VIRTUAL_BASE + 1GB`.
 
-So what is all that extra room for? Here's the teaser. GatOS will ask GRUB how much RAM the machine has, then work out how many page tables it would take to map ***all of it***. It will then place those tables right **after the kernel** (after `KEND`), in space our `1GB` mapping already covers. 
+So what is all that extra room for? Here's the teaser. GatOS will ask GRUB how much RAM the machine has, then work out how many page tables it would take to map ***all of it***. It will then place those tables right **after the kernel** (after `KPHYS_END`), in space our `1GB` mapping already covers. 
 
 Those tables become the *physmap*, a map of every byte of RAM in the higher half. We'll build it in Chapter 5, and it's what lets the kernel hand out physical memory later without page faulting on addresses that aren't mapped.
 

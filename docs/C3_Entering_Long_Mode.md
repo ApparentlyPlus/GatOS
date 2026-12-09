@@ -2,7 +2,8 @@
 
 Alas, the moment you've all been waiting for! I am proud to announce that, in this chapter, we will actually jump into the bootstrapping code of GatOS! We’ll bring to life everything discussed in the previous chapter, along with a few other essential checks. But first, let’s lay the groundwork necessary.
 
-This chapter lives in [`src/arch/x86_64/boot/`](/src/arch/x86_64/boot/): `header.S`, `boot32.S` and `boot64.S`. The full layout of `src/` is back in Chapter 1, if you need a refresher.
+>[!NOTE]
+>The code for this chapter lives in [`src/arch/x86_64/boot/`](/src/arch/x86_64/boot/): [`header.S`](/src/arch/x86_64/boot/header.S), [`boot32.S`](/src/arch/x86_64/boot/boot32.S) and [`boot64.S`](/src/arch/x86_64/boot/boot64.S), plus the GRUB configuration, [`grub.cfg`](/targets/x86_64/iso/boot/grub/grub.cfg). The full layout of `src/` is back in Chapter 1, if you need a refresher.
 
 ## The GRUB Configuration
 
@@ -67,7 +68,7 @@ Here is a description of each field:
 | Field Name    | Description                                                                                                                                                                                                                        |
 | :------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **magic**     | The magic number identifying the header, which must be the hexadecimal value `0xE85250D6`.                                                                                                                                         |
-| **architecture** | Specifies the Central Processing Unit Instruction Set Architecture. Since 'magic' isn't a palindrome it already specifies the endianness ISAs differing only in endianness recieve the same ID. '0' means 32-bit (protected) mode of i386. '4' means 32-bit MIPS. |
+| **architecture** | Specifies the Central Processing Unit Instruction Set Architecture. Since 'magic' isn't a palindrome, it already specifies the endianness, so ISAs differing only in endianness receive the same ID. '0' means 32-bit (protected) mode of i386. '4' means 32-bit MIPS. |
 | **header_length** | Specifies the length of the Multiboot2 header in bytes, including all magic fields and tags.                                                                                                                                   |
 | **checksum**  | A 32-bit unsigned value which, when added to the other magic fields (i.e., 'magic', 'architecture', and 'header_length'), must result in a 32-bit unsigned sum of zero.                                                              |
 
@@ -87,7 +88,7 @@ The structure of each tag is as follows:
 - **size**: Contains the total size of the tag, including the header fields.
 - **flags**: If bit 0 (the 'optional' bit) is set, the bootloader may ignore this tag if it lacks relevant support.
 
-Tags are terminated by a special tag with type `0` and size `8`. Since we don't care about tags, we will just add this special tag in our header.
+Tags are terminated by a special tag with type `0` and size `8`. We only care about one real tag (you'll meet it in a second), so our list is short. Just that one, followed by this terminating tag.
 
 ### Implementing the Multiboot2 Header
 
@@ -219,7 +220,7 @@ mov esp, offset KERNEL_STACK_TOP
 >
 >In the previous chapter, we covered how **all of our symbols** are *linked* at Higher Half addresses (i.e. `0xFFFFFFFF80000000` onward) but are *loaded* in lower half addresses (i.e. `0x100000` onward).
 >
-> The program thinks that `KERNEL_STACK_TOP` is a symbol somewhere in the higher half, and if we move a pointer to it inside `esp`, we'd be overflowing a 32-bit register with a 64-bit value. This would end up setting the stack incorrectly, and our kernel would crash before it even started.
+> The program thinks that `KERNEL_STACK_TOP` is a symbol somewhere in the higher half, and if we move a pointer to it inside `esp`, we'd be shoving a 64-bit value into a 32-bit register. Luckily, we never get to see that crash, because the linker spots it first and refuses to build, with a lovely `relocation truncated to fit` error. Even if it didn't, the address it would leave in `esp` points at memory that isn't there yet.
 
 The solution to this problem was presented in the last section of the previous chapter. We will use the C preprocessor (which is compatible with GAS) to convert *any* symbol value from its *link* address to its *load* address.
 
@@ -439,6 +440,8 @@ This two-step verification process ensures the CPU genuinely supports long mode:
 
 This check was introduced in GatOS version `1.5.5`, making it a relatively recent addition. Its purpose is to enable support for the `xmm` family of instructions, which are essential for floating-point operations and SIMD computations.
 
+Full disclosure: the *check* half of it is a bit redundant. AMD64 made SSE and SSE2 mandatory, so any CPU that just passed the long mode check has them. The *enable* half is the part that actually matters. The CPU has SSE either way, but it refuses to run SSE instructions until the OS says it's ready to handle them.
+
 >[!NOTE]
 > Streaming SIMD Extensions (SSE) were introduced with the Pentium III and provide 70 additional instructions to the Intel instruction set. The key advantage of SSE is its SIMD capability, which allows executing a single instruction on multiple data elements in parallel, significantly increasing data throughput.
 
@@ -481,7 +484,7 @@ This verification process ensures the CPU supports SSE and properly configures t
      - Set OSXMMEXCPT (bit 10): Enables SSE exception handling
 
 >[!CAUTION]
-> Without this check to enable SSE if supported, floating point operations will result in a `#UD` fault. If your kernel doesn't handle that through ISRs, it will crash.
+> Without this check to enable SSE if supported, floating point operations will result in a `#UD` fault. If your kernel doesn't handle that through ISRs (interrupt service routines, and we'll write these handlers in Chapter 6), it will crash.
 
 ## Setting up the Page Tables
 
@@ -754,8 +757,8 @@ Yes, that's two pointers to the same GDT. No, it's not a typo. Forget about `gdt
 .quad (1 << 43) | (1 << 44) | (1 << 47) | (1 << 53)
 ```
 This compact bitfield defines a 64-bit code segment:
-- **Bit 43**: Descriptor type (1 = code/data segment)
-- **Bit 44**: Segment type (1 = code segment)  
+- **Bit 43**: Executable bit (1 = code segment)
+- **Bit 44**: Descriptor type (1 = code/data segment, as opposed to a system segment)  
 - **Bit 47**: Present bit (1 = segment is valid)
 - **Bit 53**: 64-bit segment (enables long mode)
 
@@ -849,7 +852,7 @@ After executing these instructions:
 2. **Our dual mapping becomes active**: 
    - `0x0` → physical `0x0` (identity mapping)
    - `0xFFFFFFFF80000000` → physical `0x0` (kernel mapping)
-3. **The CPU is now in 64-bit long mode**, but still executing 32-bit code
+3. **The CPU is now in long mode**, but in its 32-bit *compatibility* sub-mode, still executing 32-bit code
 4. **We need to reload segment registers** and jump to 64-bit code
 
 ## The Far Jump to 64-bit Long Mode

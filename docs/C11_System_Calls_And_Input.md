@@ -1,6 +1,6 @@
 # Chapter 11: System Calls and Input
 
-All aboard! Our PCI Express train is pulling out of acronym land, and the luscious gardens and endless fields are already shrinking in the horizon by the window. The timers and the APIC stay behind on the platform. Ahead, slowly rising over the mountains, is the modern metropolis of userspace, and exciting new adventures await us there! 
+All aboard! Our PCI Express train is pulling out of acronym land, and the luscious gardens and endless fields are already shrinking on the horizon outside the window. The timers and the APIC stay behind on the platform. Ahead, slowly rising over the mountains, is the modern metropolis of userspace, and exciting new adventures await us there! 
 
 This is the chapter where GatOS starts to feel like a computer you can actually *use*, because by the end of it, you can type on it.
 
@@ -266,7 +266,7 @@ push r15
 At this point, `rsp` points at a complete, valid `cpu_context_t`. In total, we pushed 5 values for the iret frame, 2 for the metadata and 15 registers, for 22 values, or 176 bytes. Keep that number in mind for the next section.
 
 >[!IMPORTANT]
->Notice that `rcx` and `r11` get saved twice: once inside the iret frame (as `iret_rip` and `iret_flags`) and once as plain registers. The plain copies are useless, since `syscall` already overwrote the user's real `rcx` and `r11` before we got here. They are pushed anyway, only so the layout matches `cpu_context_t` field for field. This is also why every syscall ABI on x86-64 (GatOS's included) says that `rcx` and `r11` are destroyed by a syscall. They really are, by the CPU itself. (An ABI, or Application Binary Interface, is the set of rules for which register carries what. We define GatOS's own later in this chapter.)
+>Notice that `rcx` and `r11` get saved twice: once inside the iret frame (as `iret_rip` and `iret_flags`) and once as plain registers. The plain copies are useless, since `syscall` already overwrote the user's real `rcx` and `r11` before we got here. They are pushed anyway, only so the layout matches `cpu_context_t` field for field. This is also why every syscall ABI (the calling rules a program and the kernel agree on, more below) on x86-64 (GatOS's included) says that `rcx` and `r11` are destroyed by a syscall. They really are, by the CPU itself. (An ABI, or Application Binary Interface, is the set of rules for which register carries what. We define GatOS's own later in this chapter.)
 
 ### Calling into C
 

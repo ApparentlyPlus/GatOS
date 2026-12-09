@@ -55,12 +55,14 @@ When you put it all together:
 
 **User code (in Gata) → calls Libgata → which calls GatOS APIs → which run directly on the hardware.**
 
-The final output is a bootable ISO containing everything wired up from top to bottom.
+The final output is a bootable ISO (a disk image, the kind you can boot in an emulator or write to a USB stick) containing everything wired up from top to bottom.
 
 > [!NOTE]
-> Gata's syntax and grammar are not directly relevant for this documemntation, and currently I have not finalized the design in my head. For now, I describe it as object oriented only as an example, to give a rough idea of how it will work. In reality, Gata will be purpose-built for OS development and designed to integrate seamlessly with GatOS.
+> Gata's syntax and grammar are not directly relevant for this documentation, and when I started writing it, I had not finalized the design in my head. For now, I describe it as object oriented only as an example, to give a rough idea of how it will work. In reality, Gata will be purpose-built for OS development and designed to integrate seamlessly with GatOS. 
+>
+> Spoiler from future me! It *did* get finished, classes and all, and it has a book of its own. Chapter 16 shows how it sits on top of GatOS.
 
-There are also details I’m skipping in this simplified overview. For instance, GatOS is intended to be modular: If you only need kernel-level work, then the entirety of userspace will be stripped out of the resulting binary. If you don't need USB support, you can configure your Gata Project to drop it entirely.
+There are also details I’m skipping in this simplified overview. For instance, GatOS is intended to be modular: If you only need kernel-level work, then the entirety of userspace will be stripped out of the resulting binary. If you don't need USB support, you can configure your Gata Project to drop it entirely. We will see both of these happen in Chapter 16.
 
 That said, I’m just one person. For the purposes of my thesis, the focus will be on building a working demo of Pawstack with minimal functionality to showcase (I/O, memory, basic syscalls, scheduling and userspace). Once that’s done, I plan to expand GatOS’s modularity and eventually port it to other architectures.
 
@@ -72,12 +74,12 @@ It's important to make a few distinctions when we are dealing with hardware leve
 
 1. The CPU architecture matters a lot. x86, ARM, RISC-V all have different modes, different registers, and different startup expectations. The code you write for one architecture won’t just “work” on another.
 
-2. Your kernel's bitsize is crucial. A 32-bit kernel is very different from a 64-bit Kernel. The bitsize changes calling conventions, available registers, address space, and how the CPU interprets instructions. It also changes how you set up things like segmentation and paging.
+2. Your kernel's bitsize is crucial. A 32-bit kernel is very different from a 64-bit kernel. The bitsize changes calling conventions, available registers, address space, and how the CPU interprets instructions. It also changes how you set up things like segmentation and paging.
 
-3. Hardware vendors differ. Beyond what the CPU provides, each device family (chipset, NIC, disk controller) often has its own registers and requirements. Other than the basic services the firmware gives you, drivers are your responsibility if you want to support a wide range of hardware.
+3. Hardware vendors differ. Beyond what the CPU provides, each device family (chipset, network card, disk controller) often has its own registers and requirements. Other than the basic services the firmware gives you, drivers are your responsibility if you want to support a wide range of hardware.
 
 > [!NOTE]
-> Imagine that linux (a hardened, tested and highly maintained kernel) still doesn't support a wide range of devices because it lacks drivers. One such example is Razer headphones!
+> Imagine that Linux (a hardened, tested and highly maintained kernel) still doesn't support a wide range of devices because it lacks drivers. One such example is Razer headphones!
 
 When your machine powers on, the CPU doesn’t jump straight into your kernel. It starts in a very primitive state, usually running firmware code (like the vendor's BIOS or UEFI) that knows just enough to find and load a bootloader. The bootloader then sets up a more usable environment: it switches the CPU into the right mode, sets up memory mappings, and finally hands control over to your kernel.
 
@@ -101,7 +103,7 @@ The documentation assumes foundational knowledge in several key areas. We will n
 
 1. **Assembly Language:** Proficiency with x86_64 assembly, including how an assembler generates machine code.
 
-2. **The C Programming Language:** A deep understanding of C is required, as it is the primary language for GatOS. Some kernels prefer to use C++ for bare metal code, which is quite difficult to set up but gives you OOP versatility later on.
+2. **The C Programming Language:** A deep understanding of C is required, as it is the primary language for GatOS. Some kernels prefer to use C++ for bare metal code, which is quite difficult to set up but gives you object oriented versatility later on.
 
 3. **Systems Programming Tools:** Familiarity with linkers, cross-compilers, build chains, and compiler flags is essential.
 
@@ -168,7 +170,7 @@ As for GatOS, while I initially wanted to use Limine like all the cool kids nowa
 
 ## Project Roadmap
 
-To close this introduction, I would like to present the roadmap of GatOS as I envision it, and what functionality GatOS should expose by the end of the project, organized by subsystem and progressively by level of abstraction. I will also make you a deal: When I finish the project, we will compare this vision to the real thing and see how far off I was.
+To close this introduction, I would like to present the roadmap of GatOS as I envision it, and what functionality GatOS should expose by the end of the project, organized by subsystem and progressively by level of abstraction. I will also make you a deal: When I finish the project, we will compare this vision to the real thing and see how far off I was. That happens in Chapter 16. No peeking!
 
 ### 1. **Core Runtime APIs (libgata should support these)**
 

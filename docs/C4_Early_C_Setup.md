@@ -16,6 +16,9 @@ Once we have these core utilities in place, we'll be ready for the next major st
 
 But first, a quick note about what *isn't* here anymore.
 
+>[!NOTE]
+>The code for this chapter lives in [`serial.c`](/src/kernel/drivers/serial.c), [`debug.c`](/src/kernel/debug.c), [`string.c`](/src/klibc/string.c), [`stdio.c`](/src/klibc/stdio.c), [`multiboot2.c`](/src/arch/x86_64/multiboot2.c) and [`paging.c`](/src/arch/x86_64/memory/paging.c), along with their headers.
+
 ## What Happened to VGA?
 
 As mentioned in Chapter 3, GatOS skips VGA text mode entirely. The reason is straightforward: by requesting a framebuffer from GRUB using the framebuffer tag in our Multiboot2 header, we asked for a linear graphics mode. Once that happens, VGA text mode is no longer available. The two are mutually exclusive.
@@ -67,7 +70,7 @@ typedef enum {
 } serial_port_t;
 ```
 
-To initialize a port, we call `serial_init_port` once for each one we want (GatOS brings up COM1 and COM2). This configures the baud rate (fixed at 38400), disables interrupts, and sets up the FIFO buffers:
+To initialize a port, we call `serial_init_port` once for each one we want (GatOS brings up COM1 and COM2). This configures the baud rate (fixed at 38400), disables interrupts, and sets up the FIFO buffers (small first-in, first-out queues inside the chip, more on them below):
 
 ```c
 void serial_init_port(serial_port_t port) {
@@ -79,11 +82,11 @@ void serial_init_port(serial_port_t port) {
     outb(port_base + 1, 0x00);
     outb(port_base + 3, 0x03);    // 8 bits, no parity, one stop bit
     outb(port_base + 2, 0xC7);    // Enable FIFO, clear them, 14-byte threshold
-    outb(port_base + 4, 0x0B);    // IRQs enabled, RTS/DSR set
+    outb(port_base + 4, 0x0B);    // DTR, RTS and OUT2 set
 }
 ```
 
-The function `outb` is defined in [`io.h`](/src/arch/x86_64/cpu/io.h) along with similar x86 serial calls. These are native x86 instructions that perform serial I/O operations:
+The function `outb` is defined in [`io.h`](/src/arch/x86_64/cpu/io.h) along with its siblings. They wrap the x86 `in` and `out` instructions, which talk to hardware through *I/O ports*, a small separate address space that legacy devices like the UART (the chip behind a serial port) live in:
 
 ```c
 /*
@@ -268,7 +271,7 @@ At this point, I should probably make a note and explain this for anyone interes
 >
 >Offset `+4` is the **Modem Control Register**.
 >
->This sets lines like DTR, RTS, and OUT2.
+>This sets lines like DTR, RTS, and OUT2, signal wires left over from the days when serial ports talked to modems.
 >
 >If that sounds like old modem-era baggage, that is because it is. But PC UART emulation still expects some of these bits to be set for the port to behave normally, especially in virtualized environments.
 >
@@ -443,7 +446,7 @@ The raw output of `QEMU_DUMP_PML4` can be overwhelming, especially on large syst
 
 ## klibc
 
-We've glossed over another important topic: the C standard library (`libc`). Porting a full `libc` implementation is quite cumbersome, especially when we don't yet have the underlying system calls that many `libc` functions depend on. However, we still need basic library functionality to make kernel development practical.
+We've glossed over another important topic: the C standard library (`libc`). Porting a full `libc` implementation is quite cumbersome, especially when we don't yet have the underlying system calls (the way programs ask the kernel for things, which we'll cover in Chapter 11) that many `libc` functions depend on. However, we still need basic library functionality to make kernel development practical.
 
 For this reason, GatOS includes a standalone `klibc`, living under [`src/klibc/`](/src/klibc/). It provides only what the kernel actually needs, when it needs it. For now, we only care about `string.c`.
 
@@ -493,7 +496,7 @@ This implementation is truly exceptional:
 For GatOS specifically, the output function was initially wired up to pipe directly through `serial_write_char_port(SERIAL_COM1, c)`, so everything printed with `kprintf` would end up on COM1.
 
 >[!IMPORTANT]
->Currently, GatOS has matured enough to have a full fledged TTY subsystem, so the `printf` code has been changed. We will talk about those changes in later chapters. 
+>Currently, GatOS has matured enough to have a full fledged TTY subsystem (terminals or command lines, one per program, which we build in Chapter 13), so the `printf` code has been changed. We will talk about those changes in later chapters. 
 >
 > All you need to know for now is that you can follow the instructions on Marco's project and wire up his fully functional `printf` to output in QEMU's serial using the `serial_write_char_port` function discussed earlier.
 >
@@ -513,7 +516,7 @@ Instead, I'll focus on a few key implementation details and give a high-level ex
 
 Up until now, when talking about paging, we've mostly focused on the `P2V`/`V2P` macros and the page tables. But there's another concept that GatOS tracks closely: **the kernel range**.
 
-Formally, this range is `[KVIRT_START, KVIRT_END]`. In practice, though, GatOS primarily cares about `KVIRT_END`. That's because it treats `KVIRT_START` as a fixed value (`0xFFFFFFFF80000000`) which also implies that GatOS treats `KPHYS_START` as `0x0`. I've explained the reasoning for this setup in earlier sections.
+Formally, this range is `[KVIRT_START, KVIRT_END]`. In practice, though, GatOS primarily cares about `KVIRT_END`. The start never moves (`0x100000` physical, `0xFFFFFFFF80100000` virtual), and since GatOS always maps everything *below* the kernel along with it (the `[0x0, KPHYS_END]` tip from Chapter 2), the start barely matters. The end is the boundary that actually gets pushed around.
 
 Both `KVIRT_START`/`KVIRT_END` and their physical counterparts `KPHYS_START`/`KPHYS_END` are made available in C code via linker symbols. What's important to understand is that GatOS will later adjust `KEND` internally when building the *physmap*. This is necessary to make room for new page tables, ensuring that all of RAM can be mapped into virtual space. Keep this in mind because it will play a crucial role in the next chapter.
 
