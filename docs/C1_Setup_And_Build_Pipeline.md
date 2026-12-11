@@ -493,7 +493,7 @@ The binary is then stripped to remove unnecessary symbol data from the final boo
 
 This one is short. `run.py` copies `kernel.bin` into `targets/x86_64/iso/boot/`, right next to the GRUB config, and hands the whole folder to `grub-mkrescue`. Out comes a bootable ISO under `dist/x86_64/` (the actual ISO building is done by `xorriso`, which is why it's part of the toolchain).
 
-The ISO filename is generated from the kernel version (eg. "GatOS-v2.3.0.iso"). Test builds also embed `Test-Build` in the filename (eg. "GatOS-Test-Build-v2.3.0.iso").
+The ISO filename is generated from the kernel version (eg. "GatOS-v2.4.0.iso"). Test builds also embed `Test-Build` in the filename (eg. "GatOS-Test-Build-v2.4.0.iso").
 
 ### 6. Launch QEMU
 
