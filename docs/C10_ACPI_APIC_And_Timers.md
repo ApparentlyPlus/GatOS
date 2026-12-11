@@ -618,12 +618,13 @@ uint8_t* end = (uint8_t*)madt + madt->header.Length;
 
 while (start < end) {
     MADTRecordHeader* header = (MADTRecordHeader*)start;
+    if (header->length < sizeof(MADTRecordHeader)) break; // a zero length record would loop forever
     // ... look at header->type ...
     start += header->length;
 }
 ```
 
-`madt + 1` is pointer arithmetic on a `MADTHeader*`, pointing right past the header at the first record. The record types GatOS cares about are:
+`madt + 1` is pointer arithmetic on a `MADTHeader*`, pointing right past the header at the first record. The length check is there because the walk trusts the firmware to move it forward. A broken table with a zero length record would leave `start` where it is, and the loop would spin on that record forever. The record types GatOS cares about are:
 
 | Type | Record | What it says |
 | --- | --- | --- |
@@ -645,6 +646,7 @@ Type 5 is ACPI's own fix for the 32-bit problem we already saw with the RSDT, si
 // NMI records name ACPI processor UIDs, not APIC IDs, so find ours in the LAPIC records first
 uint32_t my_uid = 0xFFFFFFFF;
 for (uint8_t* p = start; p < end; p += ((MADTRecordHeader*)p)->length) {
+    if (((MADTRecordHeader*)p)->length < sizeof(MADTRecordHeader)) break; // broken firmware, don't spin on it
     MADT_LAPIC* rec = (MADT_LAPIC*)p;
     if (rec->header.type == MADT_TYPE_LAPIC && rec->apic_id == my_id) {
         my_uid = rec->acpi_processor_id;
@@ -654,6 +656,7 @@ for (uint8_t* p = start; p < end; p += ((MADTRecordHeader*)p)->length) {
 
 while (start < end) {
     MADTRecordHeader* header = (MADTRecordHeader*)start;
+    if (header->length < sizeof(MADTRecordHeader)) break; // a zero length record would loop forever
     if (header->type == MADT_TYPE_NMI) {
         MADT_NMI* nmi = (MADT_NMI*)header;
         // 0xFF targets all processors

@@ -473,7 +473,7 @@ For each source file, the object output mirrors the source tree inside `build/`.
 Kernel and userspace code are treated slightly differently:
 
 * kernel code gets Link Time Optimizations (`-flto`), except on macOS, where LTO is skipped,
-* every kernel file also gets explicit floating point restrictions: `-mno-sse`, `-mno-sse2`, `-mno-mmx`, and `-mno-80387`, except the few listed in `KERNEL_FPU_ALLOWED` inside `run.py`,
+* every kernel file also gets explicit floating point restrictions: `-mno-sse`, `-mno-sse2`, `-mno-mmx`, and `-mno-80387`, except those listed in `KERNEL_FPU_ALLOWED` inside `run.py`,
 * userspace code gets `-ffast-math`, and
 * assembly is compiled through GCC with preprocessor support enabled.
 

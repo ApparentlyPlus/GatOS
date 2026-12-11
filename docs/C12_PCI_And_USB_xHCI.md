@@ -748,10 +748,13 @@ The device is now fully set up. To actually receive a report, we queue a Normal 
 
 ```c
 static void arm_int(xhci_hc_t *hc, xhci_slot_t *s) {
-    enq(&s->intr, RING_SZ, (uint32_t)s->hid_phys, (uint32_t)(s->hid_phys >> 32), 8, TRB_TYPE(TRB_NORMAL) | TRB_IOC | TRB_INTR(0));
+    uint32_t len = s->is_hub ? s->ep_mps : 8;
+    enq(&s->intr, RING_SZ, (uint32_t)s->hid_phys, (uint32_t)(s->hid_phys >> 32), len, TRB_TYPE(TRB_NORMAL) | TRB_IOC | TRB_INTR(0));
     dbw(hc, s->id, s->ep_idx);
 }
 ```
+
+(The `is_hub` case is for hubs, which report port changes on an interrupt endpoint of their own, sized by the endpoint's max packet size. More on those in [Hubs and Hotplug](#hubs-and-hotplug).)
 
 The controller will now poll the keyboard on its own, every 8 ms, for as long as it takes. The moment a key goes down, the report lands in our buffer and a transfer event lands on the event ring. Every time we handle one, we call `arm_int` again to queue the next.
 

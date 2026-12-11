@@ -127,7 +127,7 @@ Then, you can throw `dump.txt` in [`parse_pmt.py`](parse_pmt.py) in order to pla
 
 **Description:** 
 
-A Python-based page table analyzer that parses the output from `dump_pmt.c` or `parse_pmt.S` and provides interactive virtual-to-physical address translation. This tool helps debug and understand your memory mapping structure by displaying all mapped memory ranges and allowing real-time address translation queries.
+A Python-based page table analyzer that parses the output from `dump_pmt.c` or `dump_pmt.S` and provides interactive virtual-to-physical address translation. This tool helps debug and understand your memory mapping structure by displaying all mapped memory ranges and allowing real-time address translation queries.
 
 **Features:**
 - Parses page table hierarchy from serial dump output
@@ -137,7 +137,7 @@ A Python-based page table analyzer that parses the output from `dump_pmt.c` or `
 
 **Usage Instructions:**
 
-1. **Capture Output:** First, run your kernel with `dump_pmt.c` or `parse_pmt.S` integrated and capture the serial output to a file named `dump.txt`. Place that file in the same folder as the script.
+1. **Capture Output:** First, run your kernel with `dump_pmt.c` or `dump_pmt.S` integrated and capture the serial output to a file named `dump.txt`. Place that file in the same folder as the script.
 
 2. **Run the Parser:** Execute the Python script:
    ```bash
@@ -190,7 +190,8 @@ No physical mapping found for this virtual address
 **Input Formats Accepted:**
 - `0x...` (hexadecimal with 0x prefix)
 - `ffffffff...` (hexadecimal without 0x prefix)
-- Decimal addresses (though hexadecimal is recommended)
+
+Input without a prefix is always read as hexadecimal, so `4096` means `0x4096`, not 4096 decimal.
 
 **Output Information:**
 - **Mapped Ranges:** Shows all contiguous virtual-to-physical memory regions
@@ -205,24 +206,25 @@ This tool is particularly useful for verifying that your kernel's memory mapping
 
 **Description:** 
 
-A Python utility script that scans the current directory and its subdirectories for source code files, displays their contents organized by file extension, and automatically copies everything to the clipboard. This tool is particularly useful for sharing code context with LLMs, collaborators, or for documentation purposes.
+A Python utility script that scans the directory it lives in and its subdirectories for source code files, displays their contents organized by file extension, and automatically copies everything to the clipboard. This tool is particularly useful for sharing code context with LLMs, collaborators, or for documentation purposes.
 
 **Features:**
-- Recursively scans all files in the current directory and subdirectories
-- Filters files by specific extensions or shows all files
+- Recursively scans all files in the script's own directory and its subdirectories, skipping any path containing `toolchain`
+- Filters files by specific extensions or filenames, or shows all files
 - Displays file contents with proper headers
 - Automatically copies all output to clipboard for easy sharing
 - Handles UTF-8 encoding and error cases gracefully
 
 **Usage Instructions:**
 
-1. **Run the Script:** Execute the script from the directory you want to scan:
+1. **Run the Script:** Copy the script into the directory you want to scan and run it there. It scans the folder the script itself sits in, not your working directory:
    ```bash
    python3 retrieve_src.py
    ```
 
 2. **Select File Extensions:** The script will show available extensions and prompt for your selection:
    - Enter specific extensions (comma-separated): `py, c, h, md`
+   - Enter specific filenames (anything with a `.` in it): `main.py, config.json`
    - Enter `all` to include every file type
    - Press Enter after providing your selection
 
@@ -236,7 +238,8 @@ Scanning for files in: /home/user/my_project
 Available file extensions found:
 c, h, md, py, s, txt
 
-Enter desired file extensions (e.g., py, json, txt) or 'all': c,h,py
+Enter desired file extensions (e.g., py, json, txt), specific filenames (e.g., main.py, config.json), or 'all': c,h,py
+Looking for: extensions={'c', 'h', 'py'} OR filenames=set()
 
 --- File Contents ---
 
@@ -267,6 +270,7 @@ All output copied to clipboard!
 - **Specific extensions:** `c, h, py, md` (comma-separated, case-insensitive)
 - **All files:** `all` (includes every file type except the script itself)
 - **Mixed extensions:** `py, json, txt` (any combination supported)
+- **Specific files:** `main.py, config.json` (any entry containing a `.` is treated as a filename)
 
 **Output Features:**
 - Each file is displayed with a clear header: `filename:`
@@ -289,7 +293,7 @@ An interactive Python utility that breaks down 64-bit virtual addresses into the
 **Features:**
 
 - Interactive prompt for virtual address input
-- Displays all four levels of page table indices
+- Displays all four levels of page table indices, in hex and decimal
 - Supports both canonical and non-canonical 64-bit addresses
 - Clear, formatted output showing the hierarchical breakdown
 
@@ -310,24 +314,24 @@ $ python3 virt_breakdown.py
 
 > Enter address: 0xFFFFFFFF80000000
 Virtual Address: 0xFFFFFFFF80000000
-  PML4 Index : 0x01FF
-  PDPT Index : 0x01FE
-  PD   Index : 0x0000
-  PT   Index : 0x0000
+  PML4 Index : 0x01FF (511)
+  PDPT Index : 0x01FE (510)
+  PD   Index : 0x0000 (0)
+  PT   Index : 0x0000 (0)
 
 > Enter address: 0xFFFF800000000000
 Virtual Address: 0xFFFF800000000000
-  PML4 Index : 0x0100
-  PDPT Index : 0x0000
-  PD   Index : 0x0000
-  PT   Index : 0x0000
+  PML4 Index : 0x0100 (256)
+  PDPT Index : 0x0000 (0)
+  PD   Index : 0x0000 (0)
+  PT   Index : 0x0000 (0)
 
 > Enter address: 0x400000
 Virtual Address: 0x0000000000400000
-  PML4 Index : 0x0000
-  PDPT Index : 0x0000
-  PD   Index : 0x0002
-  PT   Index : 0x0000
+  PML4 Index : 0x0000 (0)
+  PDPT Index : 0x0000 (0)
+  PD   Index : 0x0002 (2)
+  PT   Index : 0x0000 (0)
 ```
 
 **Input Formats:**
@@ -339,9 +343,9 @@ Virtual Address: 0x0000000000400000
 **Output Explanation:**
 The breakdown shows the four levels of x86-64 page table hierarchy:
 - **PML4 Index** (bits 39-47): Points to the Page Map Level 4 entry
-- **PDPT Index** (bits 30-39): Points to the Page Directory Pointer Table entry  
-- **PD Index** (bits 21-30): Points to the Page Directory entry
-- **PT Index** (bits 12-21): Points to the Page Table entry
+- **PDPT Index** (bits 30-38): Points to the Page Directory Pointer Table entry  
+- **PD Index** (bits 21-29): Points to the Page Directory entry
+- **PT Index** (bits 12-20): Points to the Page Table entry
 
 **Technical Details:**
 - Uses standard x86-64 4-level paging structure
