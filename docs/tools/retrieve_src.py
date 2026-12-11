@@ -2,7 +2,7 @@ import os
 import pyperclip
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
+    here = os.getcwd()
     files = []
     out = []  # what gets copied to the clipboard
 

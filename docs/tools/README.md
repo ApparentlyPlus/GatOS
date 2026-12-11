@@ -206,10 +206,10 @@ This tool is particularly useful for verifying that your kernel's memory mapping
 
 **Description:** 
 
-A Python utility script that scans the directory it lives in and its subdirectories for source code files, displays their contents organized by file extension, and automatically copies everything to the clipboard. This tool is particularly useful for sharing code context with LLMs, collaborators, or for documentation purposes.
+A Python utility script that scans the current directory and its subdirectories for source code files, displays their contents organized by file extension, and automatically copies everything to the clipboard. This tool is particularly useful for sharing code context with LLMs, collaborators, or for documentation purposes.
 
 **Features:**
-- Recursively scans all files in the script's own directory and its subdirectories, skipping any path containing `toolchain`
+- Recursively scans all files in the current directory and subdirectories, skipping any path containing `toolchain`
 - Filters files by specific extensions or filenames, or shows all files
 - Displays file contents with proper headers
 - Automatically copies all output to clipboard for easy sharing
@@ -217,7 +217,7 @@ A Python utility script that scans the directory it lives in and its subdirector
 
 **Usage Instructions:**
 
-1. **Run the Script:** Copy the script into the directory you want to scan and run it there. It scans the folder the script itself sits in, not your working directory:
+1. **Run the Script:** Execute the script from the directory you want to scan:
    ```bash
    python3 retrieve_src.py
    ```
