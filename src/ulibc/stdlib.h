@@ -1,7 +1,7 @@
 /*
  * stdlib.h - Subset of the C standard library for GatOS
  *
- * Author: Claude Code
+ * Author: Claude Opus 5.5
  */
 
 #pragma once

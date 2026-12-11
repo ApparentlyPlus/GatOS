@@ -22,6 +22,7 @@ The first section of this README focuses on providing some insight as to the vis
 - [Development](#development)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
+- [Transparent AI Use](#transparent-ai-use)
 - [License](#license)
 - [Acknowledgments](#acknowledgments)
 - [Third-Party Code and Licenses](#third-party-code-and-licenses)
@@ -251,6 +252,19 @@ However, you can still:
 
 Once the thesis is complete, I might consider opening it up for contributions, but that's a decision for future me.
 
+
+## Transparent AI Use
+
+[Contributing](#contributing) says every line here has to be mine, but (as of writing this) it's almost 2027. Agents are part of the everyday workflow of thousands of engineers around the globe, some leaning on them a little, some a lot. Pawstack is a large, ambitious project, and I would be doing the community and my supervisors a disservice if I didn't disclose how these tools were used in it.
+
+Here, AI agents are (were?) used almost exclusively for testing and for components that aren't critical to the project. You don't have to take my word for it either, because those files say so themselves: their header credits the model, next to my handle wherever we wrote it together. In this repository, that's:
+
+- ulibc's `stdlib.c` and `stdlib.h` (Claude Opus 5.5)
+- The dashboard, `src/kernel/drivers/dashboard.c` (with GPT 6 Luna)
+
+Where they really shine, though, is bug fixing. Sometimes an agent stumbles on a bug while cross checking my code, sometimes I find one and hand it over, and sometimes it uncovers ways my code could break that I would never in a million years have thought of myself. Whichever it is, a fix only ever repairs existing functionality and never adds anything new. Every single one goes through me before it makes it into the repos. Some get tweaked, some get turned down, and the rest go in without attribution. They're usually small, and by the time they land, I've checked them and they're as much mine as the code around them.
+
+Everything else, from the design and the architecture to the features themselves, is mine. For better or worse. Probably for worse.
 
 ## License
 
