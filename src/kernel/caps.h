@@ -2,7 +2,7 @@
  * caps.h - Capability macros shared between appa and GatOS
  *
  * appa infers what a Gata program needs and passes it down as -D macros (CapabilityDefines in
- * Program.cs). GatOS #ifdefs out the subsystems the program doesn't use, to shrink the image.
+ * Toolchain.cs). GatOS #ifdefs out the subsystems the program doesn't use, to shrink the image.
  *
  *   GATA_CAP_MEM         - the heap (slab/vmm/heap)
  *   GATA_CAP_THREADS     - any process/thread, kernel or user realm (the full scheduler/process/
@@ -24,7 +24,7 @@
  * Include it before relying on any of the macros above.
  *
  * The implication rules live in three places that must stay in sync (the template-matrix CI
- * checks it): this header, appa's ResolveCaps (src/CLI/Program.cs in the Appa repo) and
+ * checks it): this header, appa's ResolveCaps (src/CLI/Toolchain.cs in the Appa repo) and
  * run.py's capability parser.
  */
 

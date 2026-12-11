@@ -99,6 +99,10 @@ vmm_status_t vmm_map_range(vmm_t* vmm, uint64_t phys, void* virt, size_t length,
 vmm_status_t vmm_unmap_range(vmm_t* vmm, void* virt, size_t length);
 vmm_status_t vmm_resize(vmm_t* vmm_pub, void* addr, size_t new_length);
 
+// Page Faults
+
+bool vmm_handle_fault(uintptr_t addr, uint64_t err);
+
 // Protection & Permissions
 
 vmm_status_t vmm_protect(vmm_t* vmm, void* addr, size_t new_flags);
@@ -112,7 +116,8 @@ bool vmm_verify_integrity(vmm_t* vmm_pub);
 /*
  * Notes on improving the VMM in the future:
  *
- * - vmm_map_range goes page by page. Large contiguous ranges could use 2MB/1GB pages.
+ * - map_run tops out at 2MB pages. Huge physically contiguous ranges could use 1GB pages.
  * - Copy on write for fork(): a VM_FLAG_COW flag, and the page fault handler allocates,
  *   copies and remaps writable.
+ * - Swap: evict cold pages to disk when RAM runs out, once there's a disk driver to swap to.
  */

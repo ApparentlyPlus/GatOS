@@ -117,7 +117,7 @@ uint64_t reserve_tables(multiboot_parser_t* multiboot) {
 
     uint64_t total_PDs = CEIL_DIV(map_end, PAGE_1GB);
     uint64_t total_PDPTs = CEIL_DIV(total_PDs, PAGE_ENTRIES);
-    PANIC_ASSERT(total_PDPTs < PML4_INDEX(KERNEL_VIRTUAL_BASE) - PML4_INDEX(PHYSMAP_VIRTUAL_BASE));
+    PANIC_ASSERT(total_PDPTs <= PML4_INDEX(KERNEL_VIRTUAL_BASE) - PML4_INDEX(PHYSMAP_VIRTUAL_BASE) - 1);
 
     // Low PT + PDs + PDPTs + PML4 + the kernel's own PDPT and PD
     uint64_t table_bytes = (1 + total_PDs + total_PDPTs + 1 + 2) * PAGE_SIZE;
@@ -193,7 +193,7 @@ void build_physmap() {
 
     kmemset(LOWPT, 0, (uintptr_t)(KPTs + physmap.total_kernel_PTs) - (uintptr_t)LOWPT);
 
-    // Physma is 2MiB pages, WC over the framebuffer, writeback everywhere else
+    // Physmap is 2MiB pages, WC over the framebuffer, writeback everywhere else
     for (uint64_t pa = 0; pa < layout.physmap_end; pa += PAGE_2MB) {
         uint64_t cache = (pa >= physmap.wc_start && pa < physmap.wc_end) ? fb_cache_flags() : 0;
         PDs[pa / PAGE_1GB][PD_INDEX(pa)] = pa | RW | PAGE_HUGE | cache;

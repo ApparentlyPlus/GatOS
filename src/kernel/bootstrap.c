@@ -40,7 +40,7 @@
 #include <klibc/string.h>
 #include <klibc/stdio.h>
 
-static uint8_t multiboot_buffer[8 * 1024];
+static uint8_t multiboot_buffer[8 * 1024] __attribute__((aligned(8)));
 
 /*
  * kernel_bootstrap - Multiboot handoff to fully initialized, interrupts on
@@ -181,10 +181,8 @@ bool kernel_bootstrap(void* mb_info, multiboot_parser_t* mb, bool verbose) {
 #ifdef GATA_OUTPUT_SERIAL
 		kprintf("[KERNEL] Output routed to COM1 (no framebuffer/console built).\n");
 #else
-		kprintf("[KERNEL] Framebuffer resolution %dx%dx%d initialized.\n",
-	           multiboot_framebuffer(mb)->width,
-	           multiboot_framebuffer(mb)->height,
-	           multiboot_framebuffer(mb)->bpp);
+		multiboot_framebuffer_t* fbi = multiboot_framebuffer(mb);
+		if (fbi) kprintf("[KERNEL] Framebuffer resolution %dx%dx%d initialized.\n", fbi->width, fbi->height, fbi->bpp);
 #ifdef GATA_CAP_THREADS
 		kprintf("[KERNEL] Dynamic TTY subsystem online.\n");
 		kprintf("[KERNEL] Use ALT+Tab to cycle between available consoles.\n");
@@ -198,7 +196,6 @@ bool kernel_bootstrap(void* mb_info, multiboot_parser_t* mb, bool verbose) {
 	// Keyboard and routing
 	keyboard_init();
 	irq_register(INT_FIRST_INTERRUPT + 1, (irq_handler_t)keyboard_handler);
-	ioapic_redirect(1, INT_FIRST_INTERRUPT + 1, lapic_get_id(), 0);
 	ioapic_unmask(1); // we allow the keyboard IRQ to be handled after this point, since the handler is registered and ready to go
 	if (verbose) kprintf("[KBD] Keyboard IRQ 1 routed and unmasked.\n");
 
