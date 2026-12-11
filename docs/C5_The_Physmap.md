@@ -2,23 +2,26 @@
 
 In the previous chapter, we established a solid C environment: serial ports for early output, a simple `klibc`, a multiboot2 parser that safely relocates its data into the higher half, and `unmap_identity` to drop the identity map. We are fully in the higher half now, and nothing below `KERNEL_VIRTUAL_BASE` is mapped anymore.
 
-The plan for this chapter is to map all of physical memory into a dedicated region of virtual space, the physmap, so that every physical address has a predictable, kernel-accessible virtual counterpart. Once the physmap is in place, every subsystem we write afterwards (allocators, DMA buffers, device drivers) can reach any physical page through a simple offset calculation. It is one of the first things a real kernel needs.
+The plan for this chapter is to map all of physical memory into a dedicated region of virtual space, the physmap, so that every physical address has a predictable, kernel-accessible virtual counterpart. Once the physmap is in place, every subsystem we write afterwards (allocators, page tables, device drivers) can reach any physical page through a simple offset calculation. It is one of the first things a real kernel needs.
 
 Starting from this chapter, I will be assuming knowledge of everything the docs have covered so far. This means bootstrapping, linkage, higher half, virtual memory, etc. Therefore, I will not be holding the reader's hand, as I have been doing in the past chapters. I am treating you as a fellow OS dev! Be proud!
 
+
+>[!NOTE]
+>The code for this chapter lives in [`paging.c`](/src/arch/x86_64/memory/paging.c) and [`layout.h`](/src/arch/x86_64/memory/layout.h), along with [`paging.h`](/src/arch/x86_64/memory/paging.h).
 
 ## What is the Physmap?
 
 The physmap is a direct, linear mapping of all available physical memory into the kernel's higher-half virtual address space. In practice, this means that every physical address has a fixed, predictable virtual counterpart.
 
-Linux uses the same idea, commonly referred to as the **direct mapping of all physical memory**. On x86-64, Linux reserves a large region of the higher-half kernel space starting at `PAGE_OFFSET` (usually `0xFFFF880000000000`) where every physical frame is mapped linearly. For example, physical address `0x1000` might be accessible at virtual address `0xFFFF880000001000`. This covers all normal RAM, while special mappings (I/O memory, highmem, vmalloc, etc.) are placed in separate regions of the kernel address space.
+Linux uses the same idea, commonly referred to as the **direct mapping of all physical memory**. On x86-64, Linux reserves a large region of the higher half, starting at an address it calls `PAGE_OFFSET` (`0xFFFF888000000000` on modern kernels), where every physical frame is mapped linearly. Physical address `0x1000`, for example, sits at virtual address `0xFFFF888000001000`. This covers all normal RAM, while device memory and other special mappings get regions of their own elsewhere in the kernel's address space.
 
 >[!CAUTION]
 > `KERNEL_VIRTUAL_BASE = 0xFFFFFFFF80000000` **is different from** `PHYSMAP_VIRTUAL_BASE = 0xFFFF800000000000`. 
 >
->However, they are both located in the higher half of the canonical address space. As a result, they are completely inaccessible to userspace programs, which operate exclusively in the lower half.
+>However, they are both located in the higher half of the canonical address space, and neither is ever mapped with `PAGE_USER`. As a result, they are completely off-limits to userspace programs, which operate exclusively in the lower half.
 >
-> Careful, this is NOT Linux's `0xFFFF880000000000` from above. GatOS puts the physmap right at the start of the higher half.
+> Careful, this is NOT Linux's `PAGE_OFFSET` from above. GatOS puts the physmap right at the start of the higher half.
 >
 > The gap between the physmap base and the kernel base is approximately **131,070 GiB (~128 TiB)** of virtual address space. This vast separation ensures that the physmap region can accommodate any realistic amount of physical memory without ever overlapping with the kernel’s virtual space.
 >
@@ -27,7 +30,7 @@ Linux uses the same idea, commonly referred to as the **direct mapping of all ph
 There are multiple advantages to loading the entirety of RAM into higher-half virtual space, including:
 
 * **Constant-Time Translation:** Any physical address can be trivially converted into a virtual address with a fixed offset (and vice versa).
-* **Simplified Memory Access:** Kernel subsystems like the page frame allocator, slab allocator, or DMA buffers can directly access any physical page without extra mapping steps.
+* **Simplified Memory Access:** Kernel subsystems, like the memory allocators we'll build in Chapter 7, can directly access any physical page without extra mapping steps.
 * **Uniform Addressing:** Drivers and low-level subsystems don't need to worry about temporary mappings or special-purpose page tables. Everything is already in place.
 * **Debugging Convenience:** Having RAM linearly mapped makes tools like memory dumps, page frame debugging, or direct memory inspection significantly easier.
 
@@ -75,7 +78,7 @@ These correspond directly to hardware-defined bits in the x86-64 page table entr
 * `PAGE_PRESENT`: Marks the page as present in memory; required for valid mappings.
 * `PAGE_WRITABLE`: Allows writes to the page (otherwise it's read-only).
 * `PAGE_USER`: Grants access from user-space (otherwise kernel-only).
-* `PAGE_PWT` / `PAGE_PCD`: Write-through and cache-disable. Combined, they mark a range as uncacheable, which is important for MMIO regions like the framebuffer where you want writes to reach the hardware rather than sit in a cache line. (Technically, that's a lie. These two bits are an index into a CPU table called the PAT. We'll abuse that later for the framebuffer.)
+* `PAGE_PWT` / `PAGE_PCD`: Write-through and cache-disable. Combined, they mark a range as uncacheable, which is important for memory-mapped I/O (MMIO), physical addresses that belong to a device instead of RAM. The framebuffer is one, and there you want writes to reach the hardware rather than sit in a cache line. (Technically, that's a lie. These two bits are an index into a CPU table called the PAT. We'll abuse that later for the framebuffer.)
 * `PAGE_HUGE`: When set at the PD level, the entry maps 2 MiB directly instead of pointing to a PT. Our boot tables already use it, and so will most of the physmap.
 * `PAGE_NO_EXECUTE`: Disables instruction fetches from this page (NX bit).
 
@@ -142,7 +145,7 @@ After integrating reserved space into the kernel (KEND updated):
 
 ```
 
-The final step is to actually populate these new page tables and point `cr3` to them. Here, we have to be careful: the old page tables contain the kernel range where we are currently executing. The new tables map the entirety of physical RAM, but not for execution. This means the execution will still happen in `[KERNEL_VIRTUAL_BASE, KEND]`, and our physical memory will be accessible starting at `PHYSMAP_VIRTUAL_BASE`.
+The final step is to actually populate these new page tables and point `cr3` to them. Here, we have to be careful: the old page tables contain the kernel range where we are currently executing. The new tables map the entirety of physical RAM, but that mapping is for *reaching* memory, not for running code out of it. Execution will still happen in `[KERNEL_VIRTUAL_BASE, KEND]`, and our physical memory will be accessible starting at `PHYSMAP_VIRTUAL_BASE`.
 
 This means that in order to avoid breaking anything, we rebuild the kernel's own mappings inside the new tables (sourced from the reserved pool) so the kernel's virtual range continues to function exactly as before, even once everything the assembler set up is thrown away.
 
@@ -246,7 +249,7 @@ map_end = align_up(map_end, PAGE_2MB);
 ```c
 uint64_t total_PDs = CEIL_DIV(map_end, PAGE_1GB);
 uint64_t total_PDPTs = CEIL_DIV(total_PDs, PAGE_ENTRIES);
-PANIC_ASSERT(total_PDPTs < PML4_INDEX(KERNEL_VIRTUAL_BASE) - PML4_INDEX(PHYSMAP_VIRTUAL_BASE));
+PANIC_ASSERT(total_PDPTs <= PML4_INDEX(KERNEL_VIRTUAL_BASE) - PML4_INDEX(PHYSMAP_VIRTUAL_BASE) - 1);
 
 // Low PT + PDs + PDPTs + PML4 + the kernel's own PDPT and PD
 uint64_t table_bytes = (1 + total_PDs + total_PDPTs + 1 + 2) * PAGE_SIZE;
@@ -264,7 +267,7 @@ Each PD maps `1GB` with `2MB` pages, and each PDPT holds 512 PDs (`512GB`). On t
 >#define CEIL_DIV(x, y) (((x) + (y) - 1) / (y))
 >```
 
-The assertion is there for machines with absurd amounts of memory. Each PDPT takes one PML4 slot, starting at the physmap's slot (`256`), and they must not run into the kernel's slot (`511`). That leaves room for 255 of them, about `130TB` of physmap in the worst case. Short of a machine capable of holding my uncompressed `node_modules` folder in RAM, I think we're fine.
+The assertion is there for machines with absurd amounts of memory. Each PDPT takes one PML4 slot, starting at the physmap's slot (`256`), and they must not run into the kernel's slot (`511`). That leaves slots `256` through `510`, room for 255 of them, about `130TB` of physmap in the worst case. Short of a machine capable of holding my uncompressed `node_modules` folder in RAM, I think we're fine.
 
 ### The Kernel's Own Tables
 
@@ -393,7 +396,7 @@ One level up, same idea: each PDPT entry points to a PD.
 
 The easy way to keep the framebuffer out of the cache is `PAGE_PWT | PAGE_PCD`, which makes it fully uncacheable. It works fine, but it's slow. Every single pixel write becomes its own trip over the bus, and redrawing a 1080p screen is about two million pixel writes.
 
-What we want instead is **write-combining (WC)**. Writes still skip the cache, but the CPU can collect a bunch of them in a buffer and send them out together in one burst. We almost never *read* from the framebuffer, so this is perfect for it.
+Introducing the hero of the story, **write-combining (WC)**. Writes still skip the cache, but the CPU can collect a bunch of them in a buffer and send them out together in one burst. We almost never *read* from the framebuffer, so this is perfect for it.
 
 Problem is, there's no `PAGE_WRITE_COMBINE` bit. Enter the **Page Attribute Table (PAT)**. Remember `IA32_EFER` from Chapter 3, the model specific register (MSR) we flipped to enable long mode? The PAT is another MSR, and it holds 8 "memory type" entries, each one describing a way memory can be cached.
 

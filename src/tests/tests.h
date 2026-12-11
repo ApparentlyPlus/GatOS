@@ -1,7 +1,7 @@
 /*
  * tests.h - Header file for kernel functionality tests
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #pragma once
@@ -53,4 +53,5 @@ void test_heap();
 void test_timers();
 void test_spinlock();
 void test_tty();
+void test_input();
 void test_multitasking();

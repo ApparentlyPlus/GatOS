@@ -10,6 +10,9 @@ That’s why the smarter first step is to establish a solid build pipeline. This
 
 So yes, it’s tempting to dive right into the code. But laying the foundation with a robust build system will pay off many times over, saving us frustration and keeping momentum steady as GatOS grows more complex.
 
+>[!NOTE]
+>The code for this chapter lives in [`run.py`](/run.py), [`setup.py`](/setup.py) and the linker script, [`linker.ld`](/targets/x86_64/linker.ld).
+
 ## What is a Freestanding Environment?
 
 **Short answer:**
@@ -50,7 +53,7 @@ When writing a kernel, some assembly code is unavoidable, especially during the 
 >[!NOTE]
 >An assembler translates assembly code into an object file containing machine code. This object file is then linked with other object files to produce the final executable.
 
-There are two common choices: **NASM** and **GNU Assembler (GAS)**. Usually, **NASM** is the industry standard given the simplicity of the intel syntax. However, there are also some drawbacks to it:
+There are two common choices: **NASM** and **GNU Assembler (GAS)**. In hobby OS circles, **NASM** is usually the default pick, mostly thanks to its friendly Intel syntax. However, it has some drawbacks:
 
 ### NASM
 
@@ -115,13 +118,13 @@ The need for a custom linker script is universal for kernels, but 64-bit archite
 This is the most important reason. Nearly all modern 64-bit kernels are **higher-half kernels**. This means they are linked to run in the **upper half of the virtual address space**. We are going to go in depth about this in another document, but here is a short description for the curious:
 
 *   **Physical Memory:** RAM exists at physical addresses starting from `0x0` to `0x...(however much RAM you have)`.
-*   **Virtual Memory:** The CPU's memory management unit (MMU) translates these physical addresses into virtual addresses that programs see.
-*   **The x86_64 Design:** The x86_64 architecture defines a "canonical" address space. The most significant 16 bits of a 64-bit address must be all 0s or all 1s. This effectively splits the 2^64 address space into two halves:
+*   **Virtual Memory:** Programs only ever see virtual addresses. The CPU's memory management unit (MMU) translates every virtual address they use into the physical address it actually refers to.
+*   **The x86_64 Design:** The x86_64 architecture defines a "canonical" address space. Only the low 48 bits of an address are actually used, and the top 16 bits must be copies of bit 47 (so they are either all 0s or all 1s). This effectively splits the 2^64 address space into two halves:
     *   **Lower Half:** `0x0000000000000000` to `0x00007FFFFFFFFFFF` (User space)
     *   **Higher Half:** `0xFFFF800000000000` to `0xFFFFFFFFFFFFFFFF` (Kernel space)
 
 **Why do this?**
-1.  **Isolation and Security:** It cleanly separates kernel space from user space. User-space code cannot even *address* kernel memory, preventing accidental or malicious modification.
+1.  **Isolation and Security:** It cleanly separates kernel space from user space. The kernel's half is mapped into every program, but its pages are marked supervisor-only, so user code that so much as touches it gets a page fault (an error the CPU raises for the kernel to handle, more in Chapter 2) instead of a peek.
 2.  **Convenience:** The kernel can have a single, fixed virtual address for all of its code and data, regardless of where it's loaded in physical memory. This simplifies the kernel's memory management code immensely.
 3.  **The "-mcmodel=kernel" Flag:** The compiler flag `-mcmodel=kernel` is designed specifically for this! It assumes all kernel code and data will be located in the top 2GB of the 64-bit address space, allowing it to generate efficient code for accessing kernel symbols.
 
@@ -134,16 +137,16 @@ The bootloader might load the kernel at physical address `0x100000` (1 MiB), but
 
 ### b) Precise Control over the Boot Process
 
-When the bootloader (GRUB) hands control to your kernel, it does so at a very specific entry point. The linker script ensures that this entry point (usually a symbol like `start` or `_start`) is placed at the very beginning of the binary output. The bootloader will jump to the first byte of the loaded kernel image, so the first thing there *must* be executable code.
+When the bootloader (GRUB) hands control to your kernel, it does so at a very specific entry point. The linker script names that entry point (`ENTRY(start)`), and GRUB reads it straight out of the ELF header (ELF is the executable format our compiler produces, more on it in Chapter 15), so the bootloader knows exactly where to jump.
 
-A default linker script might place a read-only data section first, which would cause the CPU to interpret data as code and crash immediately.
+What the linker script *does* have to guarantee is placement. GRUB only searches the very beginning of the image for the Multiboot2 header. A default linker script has no idea that header exists, and would happily bury it after a few hundred kilobytes of code, at which point GRUB refuses to boot the kernel at all.
 
 ### c) Managing the "BSS" Section
 
 The BSS section contains statically allocated variables that are initialized to zero (e.g., `static char buffer[4096];`).
 
 *   **In a user program,** the OS loader automatically zeros this memory before the program starts.
-*   **In a kernel,** there is no loader. The kernel itself is responsible for this.
+*   **In a kernel,** there is no OS to do it. GRUB loads our kernel as an ELF file, and the ELF format records how much zeroed space BSS needs, so GRUB clears it for us. Without a loader that understands ELF (say, a raw binary loaded by hand), the kernel would have to zero it itself.
 
 The linker script does two crucial things:
 1.  **Defines the BSS Symbols:** It calculates the start and end addresses of the BSS section.
@@ -151,7 +154,7 @@ The linker script does two crucial things:
 
 ### d) Ensuring Correct Alignment
 
-CPU architectures have specific alignment requirements for code and data structures for performance and correctness reasons (e.g., SSE instructions often require 16-byte alignment). The linker script allows you to specify the alignment of sections (e.g., `ALIGN(4K)` to align to a page boundary), which is essential for setting up paging tables later.
+CPU architectures have specific alignment requirements for code and data structures for performance and correctness reasons (e.g., SSE instructions, the CPU's vector math instructions from Chapter 3, often require 16-byte alignment). The linker script allows you to specify the alignment of sections (e.g., `ALIGN(4K)` to align to a page boundary), which is essential for setting up paging tables later.
 
 
 ## Dissecting a Typical Kernel Linker Script
@@ -186,12 +189,13 @@ SECTIONS
 
     .data : AT(ADDR(.data) - KERNEL_VIRTUAL_BASE) ALIGN(4K)
     {
-        *(.data)
+        *(.data .data.*)
     }
 
     .bss : AT(ADDR(.bss) - KERNEL_VIRTUAL_BASE) ALIGN(4K)
     {
         *(.bss*)
+        *(COMMON)
     }
 
     .stack : AT(ADDR(.stack) - KERNEL_VIRTUAL_BASE) ALIGN(4K)
@@ -209,7 +213,7 @@ SECTIONS
 ```
 
 >[!NOTE]
-> This isn't the full [`linker.ld`](/targets/x86_64/linker.ld). I cut out the `.user_*` sections, which link userspace code at a lower half address. We have no userspace yet, so they would only confuse you right now. We'll get back to them when we set up userspace.
+> The astute reader might notice the real [`linker.ld`](/targets/x86_64/linker.ld) is different in that it has more sections. I cut those out intentionally, because they link userspace code at a lower half address. We have no concept of userspace yet, so they would only confuse you right now. We'll get back to them when we set up userspace.
 
 ### Key Concepts and Sections
 
@@ -230,8 +234,8 @@ This separation allows the kernel to start executing before paging is enabled (a
 
 #### 2. **The `.boot` Section and `.multiboot_header`**
 
-* `.multiboot_header` is a **symbol defined in assembly** that the Multiboot-compliant bootloader looks for (at a specific physical address) to verify and load the kernel.
-* By placing it in `.boot` and marking it with `KEEP()`, the linker ensures the header is **not discarded** during linking, and that it exists right after `0x100000` physical.
+* `.multiboot_header` is a **section defined in assembly** (in `header.S`). It holds the Multiboot2 header, which the bootloader looks for near the start of the image to verify and load the kernel.
+* By placing it in `.boot`, the very first output section, and marking it with `KEEP()`, the linker ensures the header is **not discarded** by `--gc-sections` (nothing references it, after all), and that it sits right at `0x100000` physical.
 
 ---
 
@@ -263,8 +267,8 @@ This separation allows the kernel to start executing before paging is enabled (a
 
    * Loads the kernel at `0x100000` (physical memory).
    * Finds `.multiboot_header` to verify that it's a multiboot compliant kernel.
-   * The multiboot header must be located within the first 8192 bytes of the OS image.
-   * Jumps to `start` (physical address), in 32-bit protected mode.
+   * The Multiboot2 header must be located within the first 32768 bytes of the OS image, and must be 8-byte aligned.
+   * Jumps to `start` in 32-bit protected mode. `start` is linked at a high virtual address, but GRUB is kind enough to translate the ELF entry point to its physical address first.
 
 2. **Kernel’s perspective:**
 
@@ -303,7 +307,7 @@ Also, there is no separate `headers/` folder. Header files live alongside their 
 
 ## The Build System
 
-GatOS used to use a Makefile. I switched to a Python build script ([`run.py`](/run.py)) because it gave me flexibility that Make just doesn’t have: parallel compilation across all CPU cores, conditional build profiles, integrated QEMU launching with timeout support, and easy cross-platform compatibility without any path gymnastics.
+GatOS used to use a Makefile. I switched to a Python build script ([`run.py`](/run.py)) because it gave me flexibility that Make just doesn’t have, like parallel compilation across all CPU cores, conditional build profiles, integrated QEMU (the emulator we run GatOS in) launching with timeout support, and easy cross-platform compatibility without any path gymnastics.
 
 The concept is the same as any build system: find all source files, compile them, link, package. But now it’s Python driving the whole thing instead of Make recipes.
 
@@ -341,7 +345,7 @@ The final validation step checks that the expected binaries are present. That in
 
 ### Why This Exists
 
-Normally, OS dev tutorials tell you to manually build or install a cross-compiler, GRUB utilities, ISO tools, and QEMU. That works, but it creates a lot of machine-specific drift. `setup.py` avoids that by pulling in a known-good, prepackaged toolchain so the build behaves the same way across supported hosts.
+Normally, OS dev tutorials tell you to manually build or install a cross-compiler, GRUB utilities, ISO tools, and QEMU. That works, but it creates a lot of machine-specific drift. `setup.py` avoids that by pulling in a known-good, prepackaged toolchain so the build behaves the same way across supported hosts. There's also the problem of wanting to make `appa` (the compiler for `Gata`) portable and standalone, which is something I don't have to worry about if the toolchain is prebuilt statically.
 
 For more information, check out the project's [README](/README.md#running-the-kernel-by-itself) file.
 
@@ -435,7 +439,7 @@ python3 run.py headless
 python3 run.py test headless timeout=10s
 ```
 
-This is especially useful when you want automated test boots or CI style smoke runs without leaving QEMU open indefinitely.
+This is especially useful when you want automated test boots or CI (continuous integration, a server that builds and tests every change) style smoke runs without leaving QEMU open indefinitely.
 
 ## What `run.py` Actually Does
 
@@ -469,7 +473,7 @@ For each source file, the object output mirrors the source tree inside `build/`.
 Kernel and userspace code are treated slightly differently:
 
 * kernel code gets Link Time Optimizations (`-flto`), except on macOS, where LTO is skipped,
-* every kernel file also gets explicit floating point restrictions: `-mno-sse`, `-mno-sse2`, `-mno-mmx`, and `-mno-80387`, except the few listed in `KERNEL_FPU_ALLOWED` inside `run.py`,
+* every kernel file also gets explicit floating point restrictions: `-mno-sse`, `-mno-sse2`, `-mno-mmx`, and `-mno-80387`, except those listed in `KERNEL_FPU_ALLOWED` inside `run.py`,
 * userspace code gets `-ffast-math`, and
 * assembly is compiled through GCC with preprocessor support enabled.
 
@@ -477,7 +481,7 @@ Why would a kernel ban floats? Here is the short version. Every now and then, th
 
 Now picture a program that's halfway through some floating point math when this happens. The CPU keeps that math in its own floating point registers. If the kernel code that runs in between uses those same registers, the program comes back to find its numbers changed, and has no idea why. And you don't even have to write a float for this to happen: at higher optimization levels, GCC happily borrows those registers to copy or clear memory faster. So kernel code simply isn't allowed to emit any floating point instructions.
 
-The one file that gets a pass is `klibc/stdio.c`, home of `printf`. Printing a float takes float math, so it keeps the FPU. It does get `-fno-tree-vectorize` though, which stops GCC from borrowing those registers on its own. That way, the only float code it ever runs is the code that formats an actual float.
+The one file that gets a pass is `klibc/stdio.c`, home of `printf`. Printing a float takes float math, so it keeps the FPU (the CPU's floating point unit). It does get `-fno-tree-vectorize` though, which stops GCC from borrowing those registers on its own. That way, the only float code it ever runs is the code that formats an actual float.
 
 ### 4. Link and Strip the Kernel
 
@@ -489,7 +493,7 @@ The binary is then stripped to remove unnecessary symbol data from the final boo
 
 This one is short. `run.py` copies `kernel.bin` into `targets/x86_64/iso/boot/`, right next to the GRUB config, and hands the whole folder to `grub-mkrescue`. Out comes a bootable ISO under `dist/x86_64/` (the actual ISO building is done by `xorriso`, which is why it's part of the toolchain).
 
-The ISO filename is generated from the kernel version (eg. "GatOS-v2.3.0.iso"). Test builds also embed `Test-Build` in the filename (eg. "GatOS-Test-Build-v2.3.0.iso").
+The ISO filename is generated from the kernel version (eg. "GatOS-v2.4.0.iso"). Test builds also embed `Test-Build` in the filename (eg. "GatOS-Test-Build-v2.4.0.iso").
 
 ### 6. Launch QEMU
 

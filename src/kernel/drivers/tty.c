@@ -18,6 +18,9 @@ static spinlock_t tty_lock = {0};
 tty_t* volatile active_tty = NULL;
 tty_t* kernel_tty = NULL;
 
+// Closed TTYs waiting for tty_reap, linked through next
+static tty_t* graveyard = NULL;
+
 static void tty_init(tty_t* tty, console_t* console) {
     kmemset(tty->buffer, 0, TTY_BUFFER_SIZE);
     tty->head = 0;
@@ -127,11 +130,32 @@ void tty_destroy(tty_t* tty) {
 
     spinlock_release(&tty_lock, flags);
 
-    if (tty->console) {
-        con_destroy(tty->console);
-        kfree(tty->console);
+    /*
+        Author's Note:
+
+        Alt+F4 gets here from the keyboard interrupt, and the thread it interrupted can be one we just
+        killed, halfway through a write to this very TTY. That thread stops for good at the next switch,
+        so the memory goes then (tty_reap), not now.
+    */
+    iflags = intr_save();
+    tty->next = graveyard;
+    graveyard = tty;
+    intr_restore(iflags);
+}
+
+/*
+ * tty_reap - Frees the TTYs tty_destroy closed
+ */
+void tty_reap(void) {
+    while (graveyard) {
+        tty_t* tty = graveyard;
+        graveyard = tty->next;
+        if (tty->console) {
+            con_destroy(tty->console);
+            kfree(tty->console);
+        }
+        kfree(tty);
     }
-    kfree(tty);
 }
 
 /*
@@ -320,7 +344,7 @@ bool tty_lock_output(tty_t* tty) {
 void tty_unlock_output(tty_t* tty, bool held) {
     if (!tty || !held) return;
     bool flags = spinlock_acquire(&tty->out->lock);
-    if (--tty->out->depth == 0) out_release(tty);
+    if (tty->out->owner && --tty->out->depth == 0) out_release(tty);
     spinlock_release(&tty->out->lock, flags);
 }
 

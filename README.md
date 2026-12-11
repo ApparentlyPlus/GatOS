@@ -9,7 +9,7 @@
   <a href="https://github.com/ApparentlyPlus/GatOS/actions/workflows/windows.yml"><img src="https://github.com/ApparentlyPlus/GatOS/actions/workflows/windows.yml/badge.svg" alt="GatOS Windows"></a>
   <a href="https://github.com/ApparentlyPlus/GatOS/actions/workflows/macOS.yml"><img src="https://github.com/ApparentlyPlus/GatOS/actions/workflows/macOS.yml/badge.svg" alt="GatOS macOS"></a>
   <a href="#license"><img src="https://img.shields.io/badge/License-Custom-red.svg" alt="License: Custom"></a>
-  <img src="https://img.shields.io/badge/kernel-v2.3.0-0deedd" alt="Kernel v2.3.0">
+  <img src="https://img.shields.io/badge/kernel-v2.4.0-0deedd" alt="Kernel v2.4.0">
   <img src="https://img.shields.io/badge/arch-x86__64-1263cf" alt="x86_64">
 </p>
 
@@ -53,7 +53,9 @@ The first section of this README focuses on providing some insight as to the vis
 - [Testing](#testing)
 - [Development](#development)
 - [Documentation](#documentation)
+- [What's Next](#whats-next)
 - [Contributing](#contributing)
+- [Transparent AI Use](#transparent-ai-use)
 - [License](#license)
 - [Acknowledgments](#acknowledgments)
 - [Third-Party Code and Licenses](#third-party-code-and-licenses)
@@ -143,7 +145,7 @@ Every allocator sits in a strict layer above the one below it, and each is initi
 | **Physmap** | The entirety of physical RAM is mapped at a fixed virtual base, so the kernel can touch any physical page without temporary mappings. |
 | **PMM** | Physical page **buddy allocator** with power-of-two free lists across 32 orders, upward coalescing on free, and a magic-tagged header on every free block so corruption is caught rather than propagated. A one-byte-per-page map kept outside the blocks tells it which blocks are free without trusting their contents, which is also how it catches double frees, even partial ones. It is also firmware-aware, meaning everything below the end of the kernel is registered as an exclusion range *before* the free lists are ever populated, and only regions the firmware reports as available RAM are ever handed to it, so firmware regions and MMIO holes never make it into the free lists. |
 | **Slab** | Named object caches for hot fixed-size structures, carving PMM pages into objects instead of burning a full page on a 64-byte allocation. Tracks partial/full/empty slabs per cache. |
-| **VMM** | Per-address-space page table root plus a sorted list of VM objects. Flags cover write/exec/user, device memory (`VM_FLAG_DEVICE`), foreign physical ranges the VMM must never free (`VM_FLAG_FOREIGN`), and lazily-backed regions (`VM_FLAG_LAZY`). |
+| **VMM** | Per-address-space page table root plus an **AVL tree** of VM objects, keyed by base address (with a sorted list kept alongside for walking them in order). Flags cover write/exec/user, device memory (`VM_FLAG_DEVICE`), foreign physical ranges the VMM must never free (`VM_FLAG_FOREIGN`), and lazily-backed regions (`VM_FLAG_LAZY`). |
 | **Demand paging** | `VM_FLAG_LAZY` regions are backed on first touch. The `#PF` handler checks the faulting process's address space first, falls back to the kernel's, allocates and zeroes a page, and returns. User stacks and `mmap` regions cost nothing until actually used. |
 | **Paging** | 4-level paging that automatically promotes to **2MiB huge pages** whenever a mapping is large and aligned enough to allow it, which drops an entire tier of page tables and a lot of TLB pressure. |
 | **Heap** | `kmalloc`/`kfree`/`krealloc`/`kcalloc` over **boundary-tag coalescing** with **segregated free-list bins**, growing on demand by requesting more virtual memory from the VMM. Blocks carry magic numbers and red zones. |
@@ -155,12 +157,12 @@ Every one of these ships introspection built in: `pmm_dump_stats()`, `slab_dump_
 
 The kernel turns on the hardware protections it can and actually uses them:
 
-* **NX / W^X**: `EFER.NXE` is enabled and the VMM sets `PAGE_NO_EXECUTE` on every mapping that isn't explicitly executable.
+* **NX / W^X**: `EFER.NXE` is enabled and the VMM sets `PAGE_NO_EXECUTE` on every mapping that isn't explicitly executable. User mappings can never be writable *and* executable, and `SYS_MMAP` refuses to make one.
 * **SMEP**: the CPU refuses to execute userspace pages while in ring 0.
 * **SMAP**: supervisor access to user pages is denied by default. The syscall layer brackets its user copies with `stac`/`clac` and nothing else touches user memory directly.
 * **Validated user pointers**: `vmm_check_buffer()` verifies a user buffer is mapped with the required flags *per chunk*, so a userspace pointer can't walk off its mapping mid-copy.
 * **Bounded copies**: user buffers are copied in fixed 4KiB chunks into a stack buffer, rather than trusting a length or blowing the kernel stack.
-* **Faults are contained**: a fault in ring 3 kills the offending process and reports why. Only kernel faults escalate to a full panic.
+* **Faults are contained**: a fault in ring 3 kills the offending thread (its siblings keep running) and reports why. Only kernel faults escalate to a full panic.
 
 ### CPU, Interrupts & Time
 
@@ -200,7 +202,7 @@ Currently exposed syscalls:
 * **Framebuffer console** with a bitmap font, a full character backbuffer, **per-cell dirty tracking**, batched writes and deferred rendering. It also decodes **UTF-8** and handles **ANSI escape sequences**, and supports sticky header rows that never scroll away.
 * **Dynamic TTY subsystem**: TTYs are created and destroyed at runtime in a linked list, each with a 4KiB ring buffer, a canonical-mode line discipline with echo, and a wait queue that properly blocks and wakes reader threads. `ALT+Tab` cycles, `ALT+F4` closes, and the kernel TTY is protected from both.
 * **PS/2 keyboard** (i8042) and a from-scratch **USB xHCI** driver: controller reset, device slots, command/event rings, scratchpad buffers, and **hotplug**, so you can plug a USB keyboard in mid-session. Falls back to PS/2 when no USB device is present.
-* **PCI** enumeration for device discovery.
+* **PCI** configuration space access, BAR decoding and capability walking, with **MSI** (or MSI-X) set up for the xHCI controller.
 * **Serial** (COM1/COM2) for debug output, spinlock-protected so concurrent log writes from different threads don't interleave.
 * **Power management**: ACPI poweroff and reboot, plus **RAPL** energy sampling to report average package wattage.
 
@@ -222,7 +224,7 @@ Equally important that you hear it from me now rather than discover it three hou
 
 | Not here | Why not |
 |---|---|
-| **SMP / multiple cores** | GatOS detects your core count, prints it proudly on the dashboard, and then politely uses exactly one of them. The scheduler, the allocators and the locking are all written for a single CPU. AP startup and per-CPU slab caches are the biggest item on the "after the thesis" list. |
+| **SMP / multiple cores** | GatOS detects your core count, prints it proudly on the dashboard, and then politely uses exactly one of them. The scheduler, the allocators and the locking are all written for a single CPU.|
 | **A filesystem** | No VFS, no disk driver, no `open()`. Your Gata program is compiled *into* the kernel image, so there is nothing to load from disk at runtime, and therefore nothing that needs to go looking for it.* |
 | **A network stack** | Same story. Nothing in the toolchain's model asks for one yet, and half-implementing TCP is a fantastic way to lose a semester.* |
 | **`fork()` / `exec()` / ELF loading** | Processes are created by the kernel at boot rather than spawned from executables. Userspace code lives in its own linker section and ships inside the image. |
@@ -231,7 +233,7 @@ Equally important that you hear it from me now rather than discover it three hou
 > [!NOTE]
 > If you came here looking for a general-purpose OS to run arbitrary programs on, this isn't it, and it was never trying to be. If you came here to compile *one* program into a bootable image that owns the entire machine, you are in exactly the right place.
 
-**For filesystems and networking: These are subsystems that, if implemented in GatOS, can be easily wired up to libgata for high level support, I just didn't have the time. I am but a student, after all.*
+**For filesystems and networking: These are subsystems that, if implemented in GatOS, can be easily wired up to libgata for high level support, I just didn't have the time. I am but a student, after all. [Chapter 16](./docs/C16_Architecture_Pawstack_And_Beyond.md) sketches how each of them would plug in.*
 
 
 ## Running the Kernel by Itself
@@ -314,7 +316,7 @@ python run.py help
 ```
 
 > [!TIP]
-> Optimized builds also run LTO and strip the final binary automatically (except for macOS because it apparently has special needs).
+> Every build strips the final binary, and every build except on macOS runs LTO over the kernel code (macOS links with `ld` directly, because it apparently has special needs).
 
 ### Keyboard Shortcuts
 
@@ -357,7 +359,7 @@ These scripts exist solely for transparency and educational insight, not as a su
 
 Since `v1.7.5`, a test suite has been included in the kernel itself. It is built to be run in a live environment, which means the kernel itself will run the tests if you instruct it to do so.
 
-The suite is **310 tests across 9 suites**: early boot state, the PMM (including coalescing, exclusion and double free behaviour), the slab allocator, the VMM, the heap's binned free lists, timers, spinlocks, the TTY subsystem, and multitasking. Since it runs live inside the kernel, it exercises the real allocators against real hardware state rather than a mocked-out host build.
+The suite is **347 tests across 10 suites**: early boot state, the PMM (including coalescing, exclusion and double free behaviour), the slab allocator, the VMM, the heap's binned free lists, timers, spinlocks, the TTY subsystem, the input hub, and multitasking. Since it runs live inside the kernel, it exercises the real allocators against real hardware state rather than a mocked-out host build.
 
 ### Running Tests
 
@@ -375,7 +377,7 @@ python run.py test
 
 ### Current Testing Approach
 
-Currently, most of the tests are ran locally before deployment. It is not pretty, but it works while the core functionality is being developed. There are workflows that check the debug log output for the built-in tests as well.
+Every push to `main` runs the full suite on Linux, Windows and macOS through GitHub Actions (the badges at the top of this page), and checks the debug log for failures. Locally, I run it before every merge too.
 
 If you want to automate the test process in a server (just like my Github runners), you can run a headless version of QEMU with a timeout, like so:
 
@@ -434,7 +436,7 @@ You can also use the other functions defined in `debug.h`, as well as `QEMU_DUMP
 
 A *lot* of documentation and writeups are available in the [`docs/`](./docs/) folder. This includes development notes, architecture decisions, learning resources, and basically everything I've figured out (or struggled with) during this journey. Whatever question you have, it's probably answered there.
 
-The writeups are structured as chapters, and currently run to roughly **50,000 words**, officially closer to a book than to release notes:
+The writeups are structured as seventeen chapters, from an empty folder to a kernel running userspace programs, and run to roughly **155,000 words**. That is officially a book, not release notes:
 
 | Chapter | Topic |
 | --- | --- |
@@ -446,8 +448,21 @@ The writeups are structured as chapters, and currently run to roughly **50,000 w
 | [C5](./docs/C5_The_Physmap.md) | The physmap |
 | [C6](./docs/C6_Interrupts_Panics_And_Spinlocks.md) | Interrupts, panics and spinlocks |
 | [C7](./docs/C7_PMM_And_Slab.md) | The PMM and the slab allocator |
+| [C8](./docs/C8_The_Virtual_Memory_Manager.md) | The virtual memory manager |
+| [C9](./docs/C9_GDT_CPU_And_Kernel_Heap.md) | The GDT, the CPU and the kernel heap |
+| [C10](./docs/C10_ACPI_APIC_And_Timers.md) | ACPI, the APIC and timers |
+| [C11](./docs/C11_System_Calls_And_Input.md) | System calls, the PS/2 keyboard and the input hub |
+| [C12](./docs/C12_PCI_And_USB_xHCI.md) | PCI, MSI and the USB xHCI keyboard driver |
+| [C13](./docs/C13_The_Console_And_TTYs.md) | The console, fonts, escape sequences and TTYs |
+| [C14](./docs/C14_Multitasking_And_Scheduling.md) | Processes, threads, context switching and the scheduler |
+| [C15](./docs/C15_Userspace_And_The_C_Library.md) | Userspace programs, ulibc, the math library, power management and the donut |
+| [C16](./docs/C16_Architecture_Pawstack_And_Beyond.md) | Testing, the kernel as an API, Pawstack, the verdict on Chapter 0's roadmap, the GatOS 3.0 rebuild, a windowed desktop, GPUs and video |
 
-Please note that the documentation is NOT complete as of now. There will be a total of 15 chapters to cover the entirety of GatOS' internals, so this is roughly halfway there.
+The documentation is **complete**. Every subsystem in the kernel has a chapter, and every chapter has been checked against the code. If you find something that disagrees with the source anyway, that is a bug, and [Contributing](#contributing) says how to report it.
+
+## What's Next
+
+GatOS 2.x does what the thesis asked of it. [Chapter 16](./docs/C16_Architecture_Pawstack_And_Beyond.md) holds it up against the original roadmap from [Chapter 0](./docs/C0_Introduction.md), line by line, and then lays out what comes after.
 
 ## Contributing
 
@@ -461,6 +476,20 @@ However, you can still:
 The one exception is the documentation. Writeups under [`docs/`](./docs/) *are* open to corrections and clarity fixes via pull request.
 
 Once the thesis is complete, I might consider opening it up for contributions, but that's a decision for future me.
+
+## Transparent AI Use
+
+[Contributing](#contributing) says every line here has to be mine, but (as of writing this) it's almost 2027. Agents are part of the everyday workflow of thousands of engineers around the globe, some leaning on them a little, some a lot. Pawstack is a large, ambitious project, and I would be doing the community and my supervisors a disservice if I didn't disclose how these tools were used in it.
+
+Here, AI agents are (were?) used almost exclusively for testing and for components that aren't critical to the project. You don't have to take my word for it either, because those files say so themselves: their header credits the model, next to my handle wherever we wrote it together. In this repository, that's:
+
+- The in-kernel test suite under [`src/tests/`](./src/tests/), harness and all ten suites (Claude Opus 5.5)
+- ulibc's `stdlib.c` and `stdlib.h` (Claude Opus 5.5)
+- The dashboard, `src/kernel/drivers/dashboard.c` (with GPT 6 Luna)
+
+Where they really shine, though, is bug fixing. Sometimes an agent stumbles on a bug while cross checking my code, sometimes I find one and hand it over, and sometimes it uncovers ways my code could break that I would never in a million years have thought of myself. Whichever it is, a fix only ever repairs existing functionality and never adds anything new. Every single one goes through me before it makes it into the repos. Some get tweaked, some get turned down, and the rest go in without attribution. They're usually small, and by the time they land, I've checked them and they're as much mine as the code around them.
+
+Everything else, from the design and the architecture to the features themselves, is mine. For better or worse. Probably for worse.
 
 ## License
 
@@ -513,4 +542,6 @@ Why don't you setup appa and try writing your first Gata program? You are 10 lin
 
 ## Note to Readers
 
-This repository is mostly done now, so expect a few changes here and there, a few releases that fix spurious bugs, etc. The most important thing to look forward to is the new documentation chapters, so keep an eye out for those.
+GatOS 2.x is done, and so is its book. Everything thesis-related has been wrapped up and explained thoroughly. The project is, without any further doubt, complete. Expect the odd bug fix release here and there, but other than that, this repository will remain silent for the next few months, possibly even years. 
+
+Does that mean this is the end of the road for Pawstack? For now, yes. In the future? Who can say...

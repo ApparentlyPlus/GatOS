@@ -33,7 +33,7 @@ Here’s the bigger picture:
    * Think of Gata as our object oriented high-level programming language.
    * Programmers write their applications in Gata, using familiar concepts like objects, classes, and methods.
 
-2. **Libgata / Gata.Core (the standard library):**
+2. **Libgata (the standard library):**
 
    * This is the runtime library for Gata.
    * It provides the objects, classes, and higher-level features that programmers rely on.
@@ -43,7 +43,7 @@ Here’s the bigger picture:
 
    * This is the bare-metal foundation.
    * It exposes low-level functionality like memory management, process scheduling, I/O, and kernel operations.
-   * Gata.Core depends on these functions to “bridge the gap” between high-level abstractions and the hardware.
+   * libgata depends on these functions to “bridge the gap” between high-level abstractions and the hardware.
 
 4. **Appa (the compiler):**
 
@@ -53,14 +53,16 @@ Here’s the bigger picture:
 
 When you put it all together:
 
-**User code (in Gata) → calls Libgata (Gata.Core) → which calls GatOS APIs → which run directly on the hardware.**
+**User code (in Gata) → calls Libgata → which calls GatOS APIs → which run directly on the hardware.**
 
-The final output is a bootable ISO containing everything wired up from top to bottom.
+The final output is a bootable ISO (a disk image, the kind you can boot in an emulator or write to a USB stick) containing everything wired up from top to bottom.
 
 > [!NOTE]
-> I haven’t yet defined the grammar or syntax of Gata. For now, I describe it as object oriented only as an example, to give a rough idea of how it will work. In reality, Gata will be purpose-built for OS development and designed to integrate seamlessly with GatOS.
+> Gata's syntax and grammar are not directly relevant for this documentation, and when I started writing it, I had not finalized the design in my head. For now, I describe it as object oriented only as an example, to give a rough idea of how it will work. In reality, Gata will be purpose-built for OS development and designed to integrate seamlessly with GatOS. 
+>
+> Spoiler from future me! It *did* get finished, classes and all, and it has a book of its own. Chapter 16 shows how it sits on top of GatOS.
 
-There are also details I’m skipping in this simplified overview. For instance, GatOS is intended to be modular: If you only need kernel-level work, then the entirety of userspace will be stripped out of the resulting binary. If you don't need USB support, you can configure your Gata Project to drop it entirely.
+There are also details I’m skipping in this simplified overview. For instance, GatOS is intended to be modular: If you only need kernel-level work, then the entirety of userspace will be stripped out of the resulting binary. If you don't need USB support, you can configure your Gata Project to drop it entirely. We will see both of these happen in Chapter 16.
 
 That said, I’m just one person. For the purposes of my thesis, the focus will be on building a working demo of Pawstack with minimal functionality to showcase (I/O, memory, basic syscalls, scheduling and userspace). Once that’s done, I plan to expand GatOS’s modularity and eventually port it to other architectures.
 
@@ -72,20 +74,20 @@ It's important to make a few distinctions when we are dealing with hardware leve
 
 1. The CPU architecture matters a lot. x86, ARM, RISC-V all have different modes, different registers, and different startup expectations. The code you write for one architecture won’t just “work” on another.
 
-2. Your kernel's bitsize is crucial. A 32-bit kernel is very different from a 64-bit Kernel. The bitsize changes calling conventions, available registers, address space, and how the CPU interprets instructions. It also changes how you set up things like segmentation and paging.
+2. Your kernel's bitsize is crucial. A 32-bit kernel is very different from a 64-bit kernel. The bitsize changes calling conventions, available registers, address space, and how the CPU interprets instructions. It also changes how you set up things like segmentation and paging.
 
-3. Hardware vendors differ. Beyond what the CPU provides, each device family (chipset, NIC, disk controller) often has its own registers and requirements. Other than the basic services the firmware gives you, drivers are your responsibility if you want to support a wide range of hardware.
+3. Hardware vendors differ. Beyond what the CPU provides, each device family (chipset, network card, disk controller) often has its own registers and requirements. Other than the basic services the firmware gives you, drivers are your responsibility if you want to support a wide range of hardware.
 
 > [!NOTE]
-> Imagine that linux - a hardened, tested and highly maintained kernel - still doesn't support a wide range of devices because it lacks drivers. One such example is Razer headphones!
+> Imagine that Linux (a hardened, tested and highly maintained kernel) still doesn't support a wide range of devices because it lacks drivers. One such example is Razer headphones!
 
 When your machine powers on, the CPU doesn’t jump straight into your kernel. It starts in a very primitive state, usually running firmware code (like the vendor's BIOS or UEFI) that knows just enough to find and load a bootloader. The bootloader then sets up a more usable environment: it switches the CPU into the right mode, sets up memory mappings, and finally hands control over to your kernel.
 
-By the time your kernel starts running, a lot of heavy lifting has already been done for you. That’s why, in the grand scheme of things, kernels live “above” the raw startup details. Your job at that point is to take control of the hardware in a structured way: initialize devices, manage memory, schedule tasks, and provide services that higher-level code can rely on.
+By the time your kernel starts running, a lot of heavy lifting has already been done for you. That’s why, in the grand scheme of things, kernels live “above” the raw startup details. Your job at that point is to take control of the hardware in a structured way, meaning you should initialize devices, manage memory, schedule tasks, and provide services that higher-level code can rely on.
 
 So while kernel development feels like you’re scraping against the metal, the truth is you’re already standing on a carefully prepared launchpad. The real challenge is deciding what your kernel should do once you’re in charge, and how to avoid completely corrupting everything in the process.
 
-**Because make no mistake** - OS Development is very delicate. One wrong move and everything falls apart.
+**Because make no mistake**, OS Development is very delicate. One wrong move and everything falls apart.
 
 ## Bootstrapping
 
@@ -101,7 +103,7 @@ The documentation assumes foundational knowledge in several key areas. We will n
 
 1. **Assembly Language:** Proficiency with x86_64 assembly, including how an assembler generates machine code.
 
-2. **The C Programming Language:** A deep understanding of C is required, as it is the primary language for GatOS. Some kernels prefer to use C++ for bare metal code, which is quite difficult to set up but gives you OOP versatility later on.
+2. **The C Programming Language:** A deep understanding of C is required, as it is the primary language for GatOS. Some kernels prefer to use C++ for bare metal code, which is quite difficult to set up but gives you object oriented versatility later on.
 
 3. **Systems Programming Tools:** Familiarity with linkers, cross-compilers, build chains, and compiler flags is essential.
 
@@ -113,7 +115,7 @@ With that established, the following sections dive directly into the x86_64 boot
 
 As I mentioned before, loading a kernel on x86_64 hardware is a staged process, where control is gradually handed over from the firmware to increasingly sophisticated portions of your code. A key aspect of OS development on this platform is that **you decide** how much of this process to implement yourself and where to begin execution. This journey progresses through three fundamental CPU modes, each offering different capabilities:
 
-- **16-bit "Real Mode":** This is the initial state the CPU powers on in. It's a backwards-compatible mode with severe limitations: memory access is restricted to the first 1MB using a 20-bit address space (via the segment:offset addressing model), and there is no hardware-based memory protection, meaning any code can overwrite any other code or data. Before the introduction of protected mode, real mode was the only available mode for x86 CPUs; and for backward compatibility, all x86 CPUs start in real mode when reset. The BIOS (Basic Input/Output System) operates in this mode, and this is where the initial bootloader is loaded and begins execution. Its primary job is to load the next stage and prepare the CPU to leave this primitive state.
+- **16-bit "Real Mode":** This is the initial state the CPU powers on in. It's a backwards-compatible mode with severe limitations. Memory access is restricted to the first 1MB using a 20-bit address space (via the segment:offset addressing model), and there is no hardware-based memory protection, meaning any code can overwrite any other code or data. Before the introduction of protected mode, real mode was the only available mode for x86 CPUs; and for backward compatibility, all x86 CPUs start in real mode when reset. The BIOS (Basic Input/Output System) operates in this mode, and this is where the initial bootloader is loaded and begins execution. Its primary job is to load the next stage and prepare the CPU to leave this primitive state.
 
 - **32-bit "Protected Mode":** This mode is a major step forward. It introduces fundamental modern features like virtual memory, paging, and hardware-enforced memory protection rings (which prevent user applications from accessing kernel memory). To enter this mode, the bootloader must configure a basic Global Descriptor Table (GDT) and disable the old BIOS interrupts. A kernel can choose to operate entirely in this 32-bit mode. However, for a 64-bit OS, this mode primarily acts as a necessary stepping stone. It is used to set up the more advanced data structures required to enter 64-bit mode, such as paging.
 
@@ -131,7 +133,7 @@ As I mentioned before, loading a kernel on x86_64 hardware is a staged process, 
 
 ## Bootloader Choice for GatOS
 
-Given that GatOS is not an educational project, implementing our own bootloader from scratch is an impractical diversion. The process is notoriously complex, time-consuming, and, crucially, orthogonal to our primary goal of building a modern kernel. Therefore, we will leverage an existing, well-supported bootloader to handle the low-level hardware initialization and transition the CPU into a clean, high-level state.
+While GatOS aims to be an educational project (at least partly), implementing our own bootloader from scratch is an impractical diversion. The process is notoriously complex, time-consuming, and, crucially, orthogonal to our primary goal of building a modern kernel. Therefore, we will leverage an existing, well-supported bootloader to handle the low-level hardware initialization and transition the CPU into a clean, high-level state.
 
 This decision naturally leads to the question: which bootloader should we use?
 
@@ -164,13 +166,13 @@ Limine is a modern, protocol-oriented bootloader designed with newer systems and
 > [!NOTE]
 > For more information on how each of these work, I refer you once again to the [OSDev Notes](https://github.com/dreamportdev/Osdev-Notes/blob/master/01_Build_Process/02_Boot_Protocols.md) book, which is aimed at providing detailed explanations for beginners. 
 
-As for GatOS, while I initially wanted to use Limine like all the cool kids nowadays do. I decided against it given that GatOS is also an educational project (for me), so I wanted to be able to control everything. GRUB it is!
+As for GatOS, while I initially wanted to use Limine like all the cool kids nowadays do, I decided against it given that I wanted to be able to control everything. Good old, battle-tested, grumpy, boring GRUB it is!
 
 ## Project Roadmap
 
-To close this introduction, I would like to present the roadmap of GatOS as I envision it, and what functionality GatOS should expose by the end of the project, organized by subsystem and progressively by level of abstraction.
+To close this introduction, I would like to present the roadmap of GatOS as I envision it, and what functionality GatOS should expose by the end of the project, organized by subsystem and progressively by level of abstraction. I will also make you a deal: When I finish the project, we will compare this vision to the real thing and see how far off I was. That happens in Chapter 16. No peeking!
 
-### 1. **Core Runtime APIs (Gata.Core)**
+### 1. **Core Runtime APIs (libgata should support these)**
 
 These are the essential services that every Gata program relies on:
 
@@ -199,15 +201,13 @@ These are the essential services that every Gata program relies on:
   * Create concurrent userland processes.
   * Manage running processes (start, kill).
 
-These APIs form the **foundation of Gata.Core**, allowing high-level code to run safely without worrying about the hardware or kernel internals.
-
----
+These APIs form the **foundation of the core project**, allowing high-level code to run safely without worrying about the hardware or kernel internals.
 
 ### 2. **Extended Runtime (Later)**
 
 As Gata grows, additional libraries will build on the core API to provide more sophisticated functionality:
 
-#### a) **Gata.Filesystems**
+#### a) **Filesystems**
 
 Provides access to storage devices and files:
 
@@ -215,7 +215,7 @@ Provides access to storage devices and files:
 * Detect and interact with filesystems (FAT32, exFAT, NTFS).
 * Basic file operations: open, read, write, delete.
 
-#### b) **Gata.Net**
+#### b) **Net**
 
 Enables networking for applications:
 
@@ -223,7 +223,7 @@ Enables networking for applications:
 * Send and receive data (GET/POST, streaming).
 * Support for higher-level protocols.
 
-#### c) **Gata.Peripherals**
+#### c) **Peripherals**
 
 Audio, Mouse, Keyboard, Camera APIs for device control:
 
@@ -234,7 +234,7 @@ Audio, Mouse, Keyboard, Camera APIs for device control:
 * Keyboard events.
 * Camera video streams.
 
-#### d) **Gata.Graphics**
+#### d) **Graphics**
 
 Provides a high-level graphics abstraction:
 
@@ -242,8 +242,6 @@ Provides a high-level graphics abstraction:
 * Handle user input events (mouse, keyboard).
 * Draw shapes, text, and images.
 * Query and set cursor positions.
-
----
 
 ### 3. **Key Principles**
 

@@ -1,7 +1,7 @@
 /*
  * test.c - Entry point for the GatOS 64-bit kernel test build
  *
- * Author: u/ApparentlyPlus, Claude Code
+ * Author: u/ApparentlyPlus, Claude Opus 5.5
  */
 
 #ifdef TEST_BUILD
@@ -32,9 +32,9 @@
 #include <tests/tests.h>
 #include <klibc/string.h>
 
-#define TOTAL_DBG 13
+#define TOTAL_DBG 14
 
-static uint8_t multiboot_buffer[8 * 1024];
+static uint8_t multiboot_buffer[8 * 1024] __attribute__((aligned(8)));
 
 /*
  * kernel_test - Main entry point for the GatOS kernel test build
@@ -89,10 +89,6 @@ void kernel_test(void* mb_info, char* KERNEL_VERSION) {
 
     QEMU_LOG("PMM Initialized (Tests deferred)", TOTAL_DBG);
 
-    // gdt_init reloads GS, which zeroes GS_BASE, so cpu_init has to come after it
-    gdt_init();
-    cpu_init();
-
 	slab_status_t slab_status = slab_init();
 	if(slab_status != SLAB_OK){
         LOGF("[Slab] Failed to initialize slab allocator, error code: %d\n", slab_status);
@@ -106,6 +102,9 @@ void kernel_test(void* mb_info, char* KERNEL_VERSION) {
 		return;
 	}
     QEMU_LOG("VMM Initialized (Tests deferred)", TOTAL_DBG);
+
+    gdt_init();
+    cpu_init();
 
     // Initialize kernel heap so we can use kmalloc for console instances
 	heap_status_t heap_status = heap_kernel_init();
@@ -172,6 +171,10 @@ void kernel_test(void* mb_info, char* KERNEL_VERSION) {
     kprintf("Running TTY Abstraction tests...\n");
     test_tty();
     QEMU_LOG("TTY Test Suite Completed", TOTAL_DBG);
+
+    kprintf("Running PS/2 and Keyboard tests...\n");
+    test_input();
+    QEMU_LOG("Input Test Suite Completed", TOTAL_DBG);
 
     kprintf("Running Multitasking & Userspace tests...\n");
     syscall_init();

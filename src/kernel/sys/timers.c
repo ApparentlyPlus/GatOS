@@ -22,7 +22,7 @@
 
 #pragma region Internal Globals
 
-static hpet_regs_t* hpet = NULL;
+static volatile hpet_regs_t* hpet = NULL;
 static uint32_t hpet_period = 0; // Femtoseconds per tick
 
 static uint64_t tsc_tpm = 0;
@@ -122,7 +122,7 @@ static void hpet_init(void) {
         return;
     }
 
-    hpet = (hpet_regs_t*)virt_addr;
+    hpet = (volatile hpet_regs_t*)virt_addr;
     hpet_period = hpet->capabilities_high;
 
     // Enable HPET (Set bit 0 of General Config)
@@ -373,9 +373,8 @@ void timer_init(void) {
     hpet_init();
     timer_calibrate_all();
 
-    // Register handler and unmask IRQ 0 (System Timer)
+    // The LAPIC timer interrupts its own core directly, so there's no I/O APIC pin to unmask
     irq_register(INT_FIRST_INTERRUPT, (irq_handler_t)timer_handler);
-    ioapic_unmask(0);
 
     // Enable TSC Deadline tickless mode if supported
     uint32_t a, b, c, d;
@@ -427,10 +426,14 @@ void sleep_us(uint64_t us) {
         uint64_t target = hpet_read_counter() + (us * 1000000000ULL / hpet_period);
         while (hpet_read_counter() < target) __asm__ volatile("pause");
     } else {
-        uint32_t ticks = (PIT_FREQUENCY * us) / 1000000;
-        if (ticks == 0) ticks = 1;
-        pit_set_oneshot((uint16_t)ticks);
-        pit_wait();
+        while (us > 0) {
+            uint64_t chunk = us > 50000 ? 50000 : us;
+            uint32_t ticks = (uint32_t)((PIT_FREQUENCY * chunk) / 1000000);
+            if (ticks == 0) ticks = 1;
+            pit_set_oneshot((uint16_t)ticks);
+            pit_wait();
+            us -= chunk;
+        }
     }
 }
 
@@ -453,6 +456,14 @@ uint64_t get_uptime_ns(void) {
     return whole * 1000000 + (rem * 1000000) / tsc_tpm;
 }
 
+/*
+ * deadline_in - The TSC value ms milliseconds after now_tsc, UINT64_MAX if the counter can't count that far
+ */
+static uint64_t deadline_in(uint64_t now_tsc, uint64_t ms) {
+    if (ms > (UINT64_MAX - now_tsc) / tsc_tpm) return UINT64_MAX;
+    return now_tsc + ms * tsc_tpm;
+}
+
 void timer_arm_next(bool going_idle) {
     if (!tsc_deadline_mode) return;
 
@@ -472,8 +483,10 @@ void timer_arm_next(bool going_idle) {
             lapic_tsc_arm(now_tsc, INT_FIRST_INTERRUPT);
             return;
         }
-        uint64_t deadline_tsc = now_tsc + ((next_ms - now_ms) * tsc_tpm);
-        lapic_tsc_arm(deadline_tsc, INT_FIRST_INTERRUPT);
+        // A sleep that ends centuries from now would wrap into the past and fire right away, over and over
+        uint64_t deadline_tsc = deadline_in(now_tsc, next_ms - now_ms);
+        if (deadline_tsc == UINT64_MAX) lapic_timer_stop();
+        else lapic_tsc_arm(deadline_tsc, INT_FIRST_INTERRUPT);
 
     } else {
         uint64_t quantum_tsc = now_tsc + ((uint64_t)SCHED_QUANTUM_MS * tsc_tpm);
@@ -485,7 +498,7 @@ void timer_arm_next(bool going_idle) {
                 lapic_tsc_arm(now_tsc, INT_FIRST_INTERRUPT);
                 return;
             }
-            uint64_t sleep_tsc = now_tsc + ((next_ms - now_ms) * tsc_tpm);
+            uint64_t sleep_tsc = deadline_in(now_tsc, next_ms - now_ms);
             if (sleep_tsc < quantum_tsc)
                 quantum_tsc = sleep_tsc;
         }

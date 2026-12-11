@@ -24,9 +24,10 @@ static thread_t* cur = NULL;
 static thread_t* rq_head = NULL;
 static thread_t* rq_tail = NULL;
 
-// CPU utilisation counters (incremented in IRQ context, no locking needed)
+// CPU utilisation, in nanoseconds of uptime (updated in IRQ context, no locking needed)
 static volatile uint64_t ticks_total = 0;
 static volatile uint64_t ticks_idle = 0;
+static uint64_t last_switch_ns = 0;
 
 static avl_tree_t sleep_tree;
 static thread_t* dead_head = NULL;
@@ -68,7 +69,7 @@ static cpu_context_t* fpu_nm_handler(cpu_context_t* ctx) {
 
     if (!cur) {
         if (fpu_owner) {
-            __asm__ volatile("fxsave %0" : "=m"(fpu_owner->fpu));
+            fpu_save(fpu_owner->fpu);
             fpu_owner = NULL;
         }
         return ctx;
@@ -76,8 +77,8 @@ static cpu_context_t* fpu_nm_handler(cpu_context_t* ctx) {
 
     if (fpu_owner != cur) {
         if (fpu_owner)
-            __asm__ volatile("fxsave %0" : "=m"(fpu_owner->fpu));
-        __asm__ volatile("fxrstor %0" :: "m"(cur->fpu));
+            fpu_save(fpu_owner->fpu);
+        fpu_restore(cur->fpu);
         fpu_owner = cur;
     }
     return ctx;
@@ -290,6 +291,15 @@ cpu_context_t* sched_schedule(cpu_context_t* ctx) {
 
     uint64_t now = get_uptime_ms();
 
+    // Charge the time since the last switch to whoever was running
+    uint64_t now_ns = get_uptime_ns();
+    if (last_switch_ns) {
+        uint64_t ran = now_ns - last_switch_ns;
+        ticks_total += ran;
+        if (cur == idle) ticks_idle += ran;
+    }
+    last_switch_ns = now_ns;
+
     if (cur) {
         // Copy the cpu_context_t from wherever ISR.S built it into the embedded field in the thread struct
         // From this point the kstack is no longer referenced by any live pointer, so thread_destroy may free it freely.
@@ -367,6 +377,9 @@ cpu_context_t* sched_schedule(cpu_context_t* ctx) {
         }
     }
 
+    // Closed TTYs can go now
+    tty_reap();
+
     thread_t* nxt = NULL;
     while (rq_head) {
         nxt = rq_head;
@@ -401,13 +414,11 @@ cpu_context_t* sched_schedule(cpu_context_t* ctx) {
     cur = nxt;
     cur->state = T_RUNNING;
 
-    ticks_total++;
-    if (cur == idle) ticks_idle++;
-
     timer_arm_next(cur == idle);
 
     // fpu_nm_handler will lazily restore state on first use
-    set_cr0_ts();
+    if (cur == fpu_owner) __asm__ volatile("clts" ::: "memory");
+    else set_cr0_ts();
 
     if (cur->kstack) {
         uint64_t stack_top = (uint64_t)cur->kstack + KERNEL_STACK_SIZE;
@@ -449,8 +460,9 @@ void sched_sleep(uint64_t ms) {
     if (!cur || !sched_on) return;
 
     bool iflag = intr_save();
+    uint64_t now = get_uptime_ms();
     cur->state = T_SLEEPING;
-    cur->wake_at = get_uptime_ms() + ms;
+    cur->wake_at = ms > UINT64_MAX - now ? UINT64_MAX : now + ms; // a huge ms means forever, not "wrap around to now"
 
     sched_yield();
     intr_restore(iflag);

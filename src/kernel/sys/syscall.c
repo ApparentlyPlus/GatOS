@@ -21,6 +21,9 @@
 
 extern void syscall_entry(void);
 
+// Frame pointer of the last dispatcher call mod 16, a correctly aligned call leaves 0. Only test builds write it
+volatile uint8_t syscall_frame_mod16 = 0xFF;
+
 void syscall_init(void) {
     uint64_t efer = read_msr(MSR_EFER);
     efer |= EFER_SCE; 
@@ -45,8 +48,15 @@ void syscall_init(void) {
 
     write_msr(MSR_LSTAR, (uint64_t)syscall_entry);
 
-    // FMASK MSR - RFLAGS to clear on syscall. We clear IF (bit 9), DF (bit 10).
-    write_msr(MSR_FMASK, 0x200 | 0x400);
+    /* Author's Note:
+     *
+     * IF (bit 9) and DF (bit 10), plus everything ring 3 can set with popf that would hurt us here:
+     *
+     * TF (bit 8) would single-step the first kernel instruction while rsp is still the user's
+     * AC (bit 18) would switch SMAP off for the whole syscall
+     * NT (bit 14) would make an iretq fault
+     */ 
+    write_msr(MSR_FMASK, 0x100 | 0x200 | 0x400 | 0x4000 | 0x40000);
 
     LOGF("[SYSCALL] Syscall interface initialized.\n");
 }
@@ -80,6 +90,9 @@ static bool copy_user(vmm_t* vmm, void* dst, const void* src, size_t n, bool to_
  * syscall_dispatcher - Called from syscall_entry.S with the cpu_context_t from the thread's kernel stack
  */
 void syscall_dispatcher(cpu_context_t* regs) {
+#ifdef TEST_BUILD
+    syscall_frame_mod16 = (uintptr_t)__builtin_frame_address(0) & 15;
+#endif
     thread_t* current = sched_current();
     if (!current) return;
 
@@ -152,18 +165,19 @@ void syscall_dispatcher(cpu_context_t* regs) {
 
         case SYS_MUNMAP: {
             void* addr = (void*)regs->rdi;
-            vmm_free(current->process->vmm, addr);
-            regs->rax = 0;
+            regs->rax = vmm_free(current->process->vmm, addr) == VMM_OK ? 0 : (uint64_t)-1;
             break;
         }
 
         case SYS_YIELD:
             sched_yield();
+            regs->rax = 0;
             break;
 
         case SYS_SLEEP_MS: {
             uint64_t ms = regs->rdi;
             sched_sleep(ms);
+            regs->rax = 0;
             break;
         }
 
@@ -177,7 +191,7 @@ void syscall_dispatcher(cpu_context_t* regs) {
             }
 
             // Don't allow reading more than 4096 bytes at once to prevent abuse
-            // The TTY buffer is only 1024 bytes anyway, so this is more than enough
+            // The TTY buffer is only 4096 bytes anyway, so this is more than enough
             if (count > 4096) count = 4096;
             if (!vmm_check_buffer(current->process->vmm, buf, count, VM_FLAG_USER | VM_FLAG_WRITE)) {
                 LOGF("[SYSCALL] SYS_READ: invalid buffer 0x%lx (len: %zu) from '%s'\n", (uintptr_t)buf, count, current->name);

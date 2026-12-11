@@ -13,6 +13,8 @@ If we divide by zero right now, the CPU will realize that this operation is cata
 In this chapter, we're gonna fix all of that. As per the previous chapter, concepts here will not be overexplained. Google and LLMs exist, so you can always ask follow up questions if something you read here is not clear. I will not omit any crucial details.
 
 >[!NOTE]
+>The code for this chapter lives in [`interrupts.c`](/src/arch/x86_64/cpu/interrupts.c), [`ISR.S`](/src/arch/x86_64/cpu/ISR.S), [`panic.c`](/src/kernel/sys/panic.c), [`spinlock.c`](/src/kernel/sys/spinlock.c), [`console.c`](/src/kernel/drivers/console.c) and [`font.c`](/src/kernel/drivers/font.c), along with their headers.
+>
 >In QEMU, resetting the entire machine looks like "freezing" the current frame, or sometimes, it is just a plain black screen with nothing happening. Keep that in mind if you are following along.
 
 ## What is an Interrupt?
@@ -61,7 +63,7 @@ The CPU uses these vectors to decide *exactly which function to call* when an in
 The IDT is declared as a fixed-size array (on x86, typically 256 entries) where each entry describes:
 
 * which function to call (the handler address)
-* what privilege level it runs at (Ring 0, 1, 2, 3)
+* which privilege levels may trigger it on purpose, with a software `int` instruction (Ring 0, 1, 2, 3). Hardware interrupts and exceptions ignore this check.
 * what kind of gate it is (interrupt gate, trap gate, etc.)
 
 So conceptually:
@@ -201,7 +203,7 @@ A **Double Fault** (Interrupt Vector 8) occurs when the CPU encounters a second 
 * Resolution: The CPU gives up on the first handler and tries to call a specialized Double Fault Handler. Kernel developers often use a separate, known good stack (via the Task State Segment or Interrupt Stack Table) for this handler to ensure it can run even if the main kernel stack is blown.
 
 >[!NOTE]
->We will talk about the Task State Segment (TSS) and the Interrupt Stack Table (IST) in later chapters, specifically when we set up userspace.
+>We will talk about the Task State Segment (TSS) and the Interrupt Stack Table (IST) later, the IST in this chapter and the TSS in Chapter 9, when the GDT moves to C.
 
 A **Triple Fault** is the final stage of failure where the CPU encounters an exception while trying to invoke the Double Fault handler.
 
@@ -249,7 +251,7 @@ Key limitations of the PIC include:
 
 * **Limited interrupt lines** (only 15 usable IRQs in practice)
 * **No efficient support for multi-core CPUs**
-* **Centralized design**, which becomes a bottleneck on SMP systems
+* **Centralized design**, which becomes a bottleneck on SMP (multi-core) systems
 * **Lack of flexibility in interrupt routing**
 
 In contrast, the APIC architecture is designed for modern systems:
@@ -257,7 +259,7 @@ In contrast, the APIC architecture is designed for modern systems:
 * Supports many more interrupt vectors
 * Allows interrupts to be routed to specific CPU cores
 * Enables inter-processor interrupts (IPIs)
-* Scales properly in multi-core and NUMA systems
+* Scales properly in multi-core and NUMA systems (big machines where each group of cores has its own nearby RAM)
 
 Because of this, modern kernels typically disable the PIC entirely during early boot and switch to the APIC system as soon as possible. Once APIC is active, the PIC is effectively obsolete and no longer participates in interrupt delivery.
 
@@ -328,9 +330,9 @@ This is a **data race**, and in a kernel it typically manifests as silent memory
 >
 >Rust is a striking example! It is designed to prevent data races at compile time in safe code via ownership and borrowing rules.
 
-The solution is **mutual exclusion**: ensuring that only one actor at a time can modify a given data structure. The simplest possible implementation is a spinlock. The more high level, more robust and more complete implementation is usually a semaphore. 
+The solution is **mutual exclusion**: ensuring that only one actor at a time can modify a given data structure. The simplest possible implementation is a spinlock. The heavier alternative is a *sleeping* lock (a mutex or a semaphore), which puts a waiting thread to sleep instead of letting it spin.
 
-We will not be implementing semaphores in GatOS, purely because it is a single core kernel, not an SMP one.
+We will not be implementing sleeping locks in this book. GatOS is a single core kernel, not an SMP one, so as you're about to see, a spinlock here mostly boils down to "turn interrupts off for a moment". As long as the critical sections stay tiny (and they do), nobody ever waits long enough to deserve a nap. That changes once there is more than one core, and Chapter 16 has plans for it.
 
 A thread that wants to acquire a spinlock checks whether it is free. If it is, it takes it. If it is not, it *spins* (loops continuously checking) until the holder releases it. No sleeping, no scheduler involvement. Just burning CPU cycles until the lock becomes available. 
 
@@ -459,7 +461,7 @@ bool spinlock_try_acquire(spinlock_t* lock, bool* was_enabled) {
 }
 ```
 
-If the lock is already taken, we restore the interrupt state immediately and return false. The caller can decide what to do, whether that's to try again later, skip the operation, or take a different code path. We will see exactly why this variant is necessary when we discuss the crash console shortly.
+If the lock is already taken, we restore the interrupt state immediately and return false. The caller can decide what to do, whether that's to try again later, skip the operation, or take a different code path. The console (Chapter 13) is its main customer. If an interrupt handler tries to print while the code it interrupted is halfway through drawing, waiting for that lock would mean waiting forever, so the handler's character gets dropped instead.
 
 With spinlocks in place, we have the mutual exclusion primitive that every data structure from this point forward will rely on. 
 
@@ -486,7 +488,7 @@ typedef struct {
 
 The handler address is split across `address_low`, `address_mid`, and `address_high`. This fragmented layout is a consequence of the IDT format being extended incrementally from 16-bit to 32-bit to 64-bit over decades of x86 history, without anyone being able to clean it up without breaking backwards compatibility. 
 
-`selector` is the code segment selector to use when the handler runs. This is always the kernel's 64-bit code segment, the same one we loaded in Chapter 3.
+`selector` is the code segment selector to use when the handler runs. This is always the kernel's 64-bit code segment, the same one we loaded in Chapter 3. 
 
 `flags` encodes the gate type: we use **interrupt gates**, which automatically clear the interrupt flag on entry, preventing interrupts from interrupting each other.
 
@@ -744,7 +746,7 @@ void idt_init(void)
 }
 ```
 
-The first important step is `disable_pic()`. This is not optional. The legacy PIC can still deliver hardware interrupts during early boot (timer ticks, keyboard input, etc). If that happens before our handlers are ready, we triple fault. Disabling the PIC ensures that, during early initialization, only CPU-generated exceptions can occur.
+The first important step is `disable_pic()`. This is not optional. Out of the box, the legacy PIC delivers its IRQs on vectors 8 to 15, right on top of the CPU exceptions, so the very first timer tick would show up looking exactly like a double fault. Interrupts are still off right now (GRUB hands us the CPU with `IF` cleared), but they won't stay off forever. Remapping the PIC out of the exception range and masking every line ensures that, until the APIC takes over, only CPU-generated exceptions can occur.
 
 The loop itself populates all 256 IDT entries straight from `isr_stubs`. Each vector jumps to a slightly different stub, but they all funnel into a shared handler (the Interrupt Dispatcher).
 
@@ -817,7 +819,7 @@ cpu_context_t* interrupt_dispatcher(cpu_context_t* context)
 }
 ```
 
-(Trimmed a little. The real one in [`interrupts.c`](/src/arch/x86_64/cpu/interrupts.c) also sanity checks the CPU context a handler hands back before using it.)
+(Trimmed a little. The real one in [`interrupts.c`](/src/arch/x86_64/cpu/interrupts.c) also sanity checks the CPU context a handler hands back before using it, and has two more escape hatches that later chapters add: one in Chapter 14 that lets a crashing user program take down only itself, and one in Chapter 15 for poking at MSRs that may not exist.)
 
 The dispatcher is the central decision point for all interrupts. Its job is to classify the vector and route it appropriately.
 
@@ -857,7 +859,7 @@ Good. The fun stuff begins here.
 
 Back in Chapter 3, we asked GRUB for a linear framebuffer by including the framebuffer tag in our Multiboot2 header. GRUB fulfilled that request and populated the framebuffer info in the Multiboot2 information structure, giving us the framebuffer's physical address, width, height, pitch, and bits-per-pixel. We preserved all of that during multiboot parsing in Chapter 4.
 
-In Chapter 5, we built the physmap: a direct linear mapping of every physical address into virtual space starting at `PHYSMAP_VIRTUAL_BASE`. One of the things the physmap covers is the framebuffer's physical address via the `fb_pd` huge-page mapping we set up.
+In Chapter 5, we built the physmap: a direct linear mapping of every physical address into virtual space starting at `PHYSMAP_VIRTUAL_BASE`. One of the things the physmap covers is the framebuffer itself, since we stretched the physmap until it reached the framebuffer's physical address.
 
 This means we can now derive a virtual address for the framebuffer simply by adding `PHYSMAP_VIRTUAL_BASE` to its physical address. That is exactly what `console_init` does:
 
@@ -880,7 +882,7 @@ void console_init(multiboot_parser_t* parser) {
 
 `PHYSMAP_P2V` is the same macro from `paging.h` that we introduced in Chapter 5. After this call, `fb` is a byte pointer directly into video memory. Writing to it writes pixels to the screen.
 
-`font_init` loads a PSF1 bitmap font that is baked into the kernel image at compile time. This gives us `fh` (the font height in pixels) and a table mapping character codepoints to glyph bitmaps. 
+`font_init` loads a PSF1 bitmap font that is baked into the kernel image at compile time. This gives us `fh` (the font height in pixels) and a table mapping character codepoints (the number Unicode gives every character) to glyph bitmaps. 
 
 >[!IMPORTANT]
 >The explanation here references [`font.c`](/src/kernel/drivers/font.c) and [`font.h`](/src/kernel/drivers/font.h). These are readily available glyphs copied and pasted from google right into GatOS. They basically tell us what pixels to light up for each UTF-8 character, in order to print it to the screen through the framebuffer. 
@@ -891,7 +893,7 @@ void console_init(multiboot_parser_t* parser) {
 
 `kmemset(fb, 0, fb_sz)` clears the entire screen by writing zeros across the framebuffer.
 
-That is all `console_init` does. It sets up the hardware state: the framebuffer pointer, the screen dimensions, the font. There is no allocation of any kind here, because we do not have a heap yet. There is no backbuffer, no output queue, no cursor management beyond a few static variables. 
+That is all `console_init` does. It sets up the hardware state: the framebuffer pointer, the screen dimensions, the font. There is no allocation of any kind here, because we do not have a heap yet. There is no backbuffer (an off-screen copy of the text, Chapter 13), no output queue, no cursor management beyond a few static variables. 
 
 The full console abstraction (double-buffering, dirty tracking, UTF-8 decoding, ANSI escape processing) requires dynamic memory and will be introduced once the allocators are online. For now, what we have is a pointer to video memory and the ability to draw pixels. Hell yeah.
 
@@ -1012,12 +1014,12 @@ void con_crash_printf(const char* fmt, ...) {
 
 The entire crash console depends on exactly three things: the `fb` pointer set by `console_init`, the glyph data baked into the kernel image at compile time and always accessible, and `PHYSMAP_P2V` having produced a valid virtual address. All three are true the moment `console_init` returns. Nothing else in the kernel needs to be functional.
 
-This mirrors the philosophy behind the static `fb_pd` array from Chapter 5. A single 4KB BSS-allocated page directory was enough to map any framebuffer at any resolution, with no runtime allocation required. 
+This mirrors the philosophy behind the physmap stretch from Chapter 5. A few extra `2MB` entries, written once at boot, were enough to make any framebuffer at any resolution reachable, with no runtime allocation required. 
 
 Here, a handful of static integers and a direct framebuffer pointer are enough to render a crash screen that will always work, regardless of how broken the rest of the kernel is. When you are building the lowest layers of a system, independence from everything else is worth more than elegance.
 
 >[!NOTE]
-> Notice what the crash console does *not* attempt to do: it does not acquire any spinlock before writing. `spinlock_try_acquire` exists precisely because a panic might fire while the interrupted code holds the console's lock. The crash console bypasses all of that by never touching the lock in the first place. This is correct because by the time a panic fires, we have called `intr_off()` as the very first thing, so no other actor on this CPU can interfere.
+> Notice what the crash console does *not* attempt to do: it does not acquire any spinlock before writing. The regular console (Chapter 13) guards itself with a lock, and a panic can easily fire while the interrupted code is holding it. Waiting for that lock would mean waiting forever. The crash console bypasses all of that by never touching the lock in the first place. This is correct because by the time a panic fires, we have called `intr_off()` as the very first thing, so no other actor on this CPU can interfere.
 
 ## GatOS's Panic Subsystem
 

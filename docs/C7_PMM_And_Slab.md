@@ -16,6 +16,9 @@ Modern kernels do not just "allocate memory" dynamically. They manage physical m
 
 Before we start writing allocators, though, we first need to understand how GatOS actually thinks about memory.
 
+>[!NOTE]
+>The code for this chapter lives in [`pmm.c`](/src/kernel/memory/pmm.c) and [`slab.c`](/src/kernel/memory/slab.c), along with their headers.
+
 ## The Memory Subsystem
 
 Broadly speaking, we can group everything memory related into what we will refer to as the *memory subsystem*. This is not a single component or file somewhere in the kernel, but rather a conceptual grouping of every system whose job is specifically to manage memory in some way.
@@ -51,7 +54,7 @@ Since we are now operating exclusively in the higher half, we have built the phy
 This is the key idea: the PMM uses the physmap **internally** to access physical pages, but its external interface deals exclusively in physical addresses. When it allocates a page, it returns the physical address (**not** the physmap virtual address) using `PHYSMAP_V2P`.
 
 > [!IMPORTANT]
-> So for example, you will never see the PMM return something like `0xffffffff90000000` as an allocation result, because that is not a physical address. The PMM always returns addresses within the physical RAM range. The physmap is **strictly an internal mechanism**.
+> So for example, you will never see the PMM return something like `0xffff800000100000` (a physmap address) as an allocation result, because that is not a physical address. The PMM always returns addresses within the physical RAM range. The physmap is **strictly an internal mechanism**.
 
 At its core, PMM allocation is nothing more than marking a page as "used" and returning its physical address, and deallocation is marking it as "free". For large allocations / deallocations, numerous pages are marked as "used" and "free" respectively.
 
@@ -70,13 +73,13 @@ pmm_status_t sample_alloc = pmm_alloc(sizeof(int), &low_address);
 
 if(sample_alloc == PMM_OK){
     // The PMM returns a physical address, so we access it through the physmap
-    int *val = PHYSMAP_P2V(low_address);
+    int *val = (int*)PHYSMAP_P2V(low_address);
 
     // Set a sample value
     *val = 1337;
 
     // Print it
-    printf("The allocated value is %d", *val);
+    kprintf("The allocated value is %d", *val);
 }
 ```
 
@@ -91,7 +94,7 @@ The issue is subtle. PMMs almost universally allocate memory in fixed-size block
 
 A full page.
 
-In practice, we are consuming an entire physical frame of RAM just to store a 32-bit integer, utilizing roughly 1% of the memory we actually allocated.
+In practice, we are consuming an entire physical frame of RAM just to store a 32-bit integer, utilizing roughly 0.1% of the memory we actually allocated.
 
 Ouch.
 
@@ -157,7 +160,7 @@ Order 10 →  4 MB
 
 When you free a block, you check whether its *buddy* (the adjacent block that, combined with yours, forms the next-larger block) is also free. If it is, you merge them into a single block at the next order up and try again. This coalescing ensures that freed memory consolidates back into large contiguous blocks over time, preventing long-term fragmentation. The name "buddy" comes from that pairing relationship; every block has exactly one buddy, and only that buddy can be merged with it.
 
-The beauty of the buddy system is how it computes the buddy address. Given a block at physical address `addr` and order `N`, the buddy is:
+The beauty of the buddy system is how it computes the buddy address. Given a block at physical address `phys` and order `N`, the buddy is:
 
 ```c
 uint64_t buddy = phys ^ order_to_size(order);
@@ -165,7 +168,7 @@ uint64_t buddy = phys ^ order_to_size(order);
 
 XOR with the block size. That is it. 
 
-Think about why this works: at order `N`, the block size is `2^N * 4KB`. In binary, that is a single bit at position `N + 12` (since `4KB = 2^12`). XOR-ing the address with that value flips exactly that bit, which toggles between the lower and upper half of the aligned pair. If you are at the start of a 16 KB block, XOR with 16 KB gives you the address 16 KB ahead. If you are 16 KB ahead, XOR brings you back. No division, no subtraction, no branching. A single instruction.
+Let's walk through why this works. At order `N`, the block size is `2^N * 4KB`. In binary, that is a single bit at position `N + 12` (since `4KB = 2^12`). XOR-ing the address with that value flips exactly that bit, which toggles between the lower and upper half of the aligned pair. If you are at the start of a 16 KB block, XOR with 16 KB gives you the address 16 KB ahead. If you are 16 KB ahead, XOR brings you back. No division, no subtraction, no branching. A single instruction.
 
 >[!NOTE]
 >This is pure algorithmic design. It is not the point of the documents to explain exactly how this works intuitively. If stuff feels a little too unintuitive, feel free to google for further reading. I bet there are some neat YouTube videos that will visualize this beautifully.
@@ -188,7 +191,7 @@ static uint32_t size_to_order(uint64_t size) {
 
 `size_to_order` keeps going up an order until the block is at least as large as the request. Whatever order we land on is the smallest block that can satisfy the request. If you ask for 5 KB, you get order 1 (8 KB). If you ask for exactly 4 KB, you get order 0. There is no such thing as a "5 KB block" in a buddy allocator. The granularity is always a power of two.
 
-The downside of this is **internal fragmentation**: asking for 5 KB wastes 3 KB. For large kernel allocations (page tables, DMA buffers, large kernel structures) this overhead is acceptable. For small allocations like linked list nodes or process descriptors that are a few dozen bytes, it is catastrophic. That is the entire reason the Slab allocator exists, and we will get to it shortly.
+The downside of this is **internal fragmentation**: asking for 5 KB wastes 3 KB. For large kernel allocations (page tables, DMA buffers that devices read and write on their own, large kernel structures) this overhead is acceptable. For small allocations like linked list nodes or process descriptors that are a few dozen bytes, it is catastrophic. That is the entire reason the Slab allocator exists, and we will get to it shortly.
 
 `max_order` is computed in `pmm_init`, as the largest order whose block still fits in the managed range:
 
@@ -204,11 +207,13 @@ Psychos exist, you know.
 
 ## The Free Block Header
 
-Here is a question worth sitting with: when a block is free, what lives at its physical address?
+Elementary school question time! When a block is free, what lives at its physical address?
 
-Nothing important. It is free.
+Drum roll please... And the correct answer iiiiiissssss...
 
-This is the key insight the PMM exploits. Instead of maintaining a separate structure for the free list links of each block (which would require its own allocation, circular and gross), we store them *directly inside the free block itself*. The block's first few bytes are the header. When the block is allocated, the caller overwrites it anyway. When it is free, nobody else is using those bytes.
+"It is free. Who cares? Nobody is using it."
+
+This is the key insight the PMM exploits. Instead of maintaining a separate structure for the free list links of each block (which btw would require its own allocation, which is circular and gross and I don't like it and deal with it if you disagree), we store them *directly inside the free block itself*. The block's first few bytes are the header. When the block is allocated, the caller overwrites it anyway. When it is free, nobody else is using those bytes.
 
 ```c
 typedef struct {
@@ -225,7 +230,7 @@ typedef struct {
 
 `next_phys` and `prev_phys` thread the block into a **doubly-linked list**. Both are physical addresses. At first glance, you might wonder why we need a doubly-linked list here. A singly-linked list would be simpler for push and pop.
 
-The reason is coalescing: when we merge a freed block with its buddy, we need to remove the buddy from wherever it currently sits in the free list. With only a `next` pointer, that requires scanning the entire list to find the predecessor. With `prev`, we splice it out in O(1). When you are managing the system's physical memory, O(n) on every free operation is a non-starter.
+The reason is *for coalescing*. When we merge a freed block with its buddy, we need to remove the buddy from wherever it currently sits in the free list. With only a `next` pointer, that requires scanning the entire list to find the predecessor. With `prev`, we splice it out in O(1). When you are managing the system's physical memory, O(n) on every free operation is a non-starter.
 
 All accesses to these headers go through the physmap, via a tiny helper:
 
@@ -235,16 +240,16 @@ static inline pmm_free_header_t* hdr_of(uint64_t phys) {
 }
 ```
 
-This is the payoff for Chapter 5. The physmap was not just a convenience feature,   it is a prerequisite for the PMM's ability to read and write free block metadata without any additional setup.
+This is the payoff for Chapter 5. The physmap was not just a convenience feature, it is a prerequisite for the PMM's ability to read and write free block metadata without any additional setup.
 
 ## The Page Map
 
 There's a catch with keeping everything inside the blocks, though. Say we're freeing a block and want to coalesce it. We compute its buddy's address, and now we need to know: is that buddy free, and if so, at which order?
 
-The obvious answer is "read its header and check the magic". But think about what's at that address if the buddy is *allocated*. Whatever its owner put there. Could be a page table, could be a string, could be anything. And if those first bytes happen to look like `0xFEEDBEEF` followed by the right order, we'd "unlink" a block that was never on any list, and now someone else's memory is in our free lists. Unlikely? Sure. But memory allocators run billions of times, and unlikely things love to happen at 3 AM.
+The obvious answer is "read its header and check the magic". But think about what's at that address if the buddy is *allocated*. Whatever its owner put there. Could be a page table, could be a string, could be anything. And if those first bytes happen to look like `0xFEEDBEEF` followed by the right order, we'd "unlink" a block that was never on any list, and now someone else's memory is in our free lists. Unlikely? Oh you bet, astronomically so to happen at random. But memory allocators run billions of times, and unlikely things love to happen at 3 AM.
 
 >[!WARNING]
->This doesn't necessarily need to happen at random. Someone could deliberately (and maliciously) induce such behavior to exploit a potential bug in our coalescing logic.
+>But, this doesn't necessarily need to happen *at random*. Someone could deliberately (and maliciously) induce such behavior to exploit a potential bug in our coalescing logic.
 
 So the PMM keeps one small piece of bookkeeping *outside* the blocks, the **page map**, one byte per physical page.
 
@@ -292,7 +297,9 @@ static bool valid_hdr(uint64_t phys, uint32_t order) {
 }
 ```
 
-If the page map says a block is free but its header disagrees, someone scribbled over free memory. The PMM logs a detailed error to `COM2` (which ends up in `debug.log`), increments a corruption counter in the stats, and returns false. The caller then handles the failure safely rather than proceeding with garbage data. A memory allocator that silently continues after detecting corruption is worse than one that panics, it just moves the crash somewhere completely unrelated and makes it ten times harder to diagnose. The PMM is paranoid by design.
+If the page map says a block is free but its header disagrees, someone scribbled over free memory. The PMM logs a detailed error to `COM2` (which ends up in `debug.log`), increments a corruption counter in the stats, and returns false. The caller then handles the failure safely rather than proceeding with garbage data. 
+
+Remember kids! A memory allocator that silently continues after detecting corruption is worse than one that panics, because it just moves the crash somewhere completely unrelated and makes it ten times harder to diagnose. The PMM is (and should be) paranoid by design.
 
 ## Pushing and Popping
 
@@ -449,10 +456,15 @@ The 32 KB block was split into one 4 KB block (returned), plus three leftover "b
 
 ## Freeing: Coalescing
 
-Freeing is where the buddy system earns its keep. `pmm_free` checks the arguments (in range, aligned to the block size), takes the lock, and hands the block to `free_order`:
+Freeing is where the buddy system shines brightest. `pmm_free` checks the arguments (in range, aligned to the block size), takes the lock, and hands the block to `free_order`:
 
 ```c
 static pmm_status_t free_order(uint64_t phys, uint32_t order) {
+    if (excluded(phys, phys + order_to_size(order))) {
+        LOGF("[PMM ERROR] Free: 0x%lx lies in an excluded range\n", phys);
+        return PMM_ERR_OUT_OF_RANGE;
+    }
+
     if (free_overlaps(phys, order)) {
         LOGF("[PMM ERROR] Double free at 0x%lx\n", phys);
         return PMM_ERR_DOUBLE_FREE;
@@ -476,7 +488,7 @@ static pmm_status_t free_order(uint64_t phys, uint32_t order) {
 }
 ```
 
-Ignore `free_overlaps` for a moment, we'll get to it right after. Let's trace this. Say we free `0x101000` (a 4 KB block, order 0). The free lists currently look like what we left them from the allocation trace above.
+Ignore the two checks at the top for a moment, we'll get to them right after. Let's trace this. Say we free `0x101000` (a 4 KB block, order 0). The free lists currently look like what we left them from the allocation trace above.
 
 1. `order = 0`. `buddy = 0x101000 ^ 4KB = 0x100000`. Is `0x100000` a free order-0 block? No (it was allocated), so the page map has no mark there and `take_buddy` returns `false`. We push `0x101000` to order 0 and return.
 
@@ -487,7 +499,7 @@ Now suppose `0x100000` gets freed too. Free `0x100000` at order 0:
 3. `order = 2`. `buddy = 0x100000 ^ 16KB = 0x104000`. Free at order 2? Yes! Unlink it. `phys = 0x100000`. `order = 3`.
 4. `order = 3`. `max_order` check. Suppose `max_order = 3` for this example. Exit loop. Push `0x100000` to order 3.
 
-The original 32 KB block is completely reassembled. Two separate frees, the second of which triggered a whole chain of coalescing, rebuilt the large block. This is exactly the kind of defragmentation that makes the buddy system worth the complexity.
+The original 32 KB block is completely reassembled. Two separate frees, the second of which triggered a whole chain of coalescing, rebuilt the large block. Say it with me now: De-frag-men-tation! 
 
 The line `if (buddy < phys) phys = buddy;` is critical. When two buddies merge, the combined block starts at the *lower* address. If the freed block is the upper half (`phys > buddy`), we have to adopt the buddy's address as the new block start before bumping the order.
 
@@ -524,9 +536,11 @@ static bool free_overlaps(uint64_t phys, uint32_t order) {
 
 Both are pure page map lookups, so the cost is a handful of byte reads per free. Cheap insurance.
 
+The other check at the top of `free_order`, `excluded`, guards the exclusion zones we're about to meet below. Those are regions the PMM must never hand out, like the kernel image itself. `mark_free` already keeps them off the free lists at boot, but a bad `pmm_free` with the wrong address would put a piece of the kernel up for grabs anyway. So freeing anything that touches an exclusion zone is refused, the same way a double free is.
+
 ### Exact Sizes
 
-There are two more public functions, `pmm_alloc_exact` and `pmm_free_range`. Remember the internal fragmentation from earlier? Ask `pmm_alloc` for 12 KB and you get a 16 KB block, 4 KB of it wasted. That's fine for most callers, but some (the VMM, for one) want *exactly* the number of pages they asked for. `pmm_alloc_exact` does the same allocation, then gives the unused tail straight back with `split_range` (more on that below). `pmm_free_range` is its counterpart: it frees any page aligned range, by cutting it into the largest aligned blocks that fit and freeing each one through `free_order`.
+There are two more public functions, `pmm_alloc_exact` and `pmm_free_range`. Ask `pmm_alloc` for 12 KB and you get a 16 KB block, 4 KB of it wasted. That's fine for most callers, but some (the VMM, for one) want *exactly* the number of pages they asked for. `pmm_alloc_exact` does the same allocation, then gives the unused tail straight back with `split_range` (more on that below). `pmm_free_range` is its counterpart. It frees any page aligned range, by cutting it into the largest aligned blocks that fit and freeing each one through `free_order`.
 
 ## Initialization: Two Phases
 
@@ -577,7 +591,7 @@ static pmm_exclusion_t exclusions[PMM_MAX_EXCLUSIONS];
 static uint32_t exclusion_count = 0;
 ```
 
-`PMM_MAX_EXCLUSIONS` is eight. This is intentional since we do not expect more than a handful of excluded regions. Right now there's just the one. If we ever needed to exclude additional ranges (ACPI tables, firmware reserved regions), we add entries here before calling `pmm_populate`.
+`PMM_MAX_EXCLUSIONS` is eight. This is intentional since we do not expect more than a handful of excluded regions. Right now there's just the one. If we ever needed to exclude additional ranges (ACPI tables, the firmware's description of the hardware from Chapter 10, or firmware reserved regions), we add entries here before calling `pmm_populate`.
 
 ### Populating the Free Lists
 
@@ -675,7 +689,7 @@ The PMM manages `[0, kmem->ram)`, all of RAM. Note that it's `ram` and not `phys
 After this block runs, every usable physical page the firmware knows about, minus everything below `KEND`, is represented in the PMM's free lists and ready to allocate.
 
 >[!NOTE]
->You might notice that non-available memory regions are passed to `vmm_add_mmio` rather than silently skipped. This tallies up the total MMIO reservation the VMM needs to account for in its virtual address space layout. We will cover what that actually does in the next chapter.
+>You might notice that non-available memory regions are passed to `vmm_add_mmio` rather than being skipped. This tallies up the total MMIO reservation the VMM needs to account for in its virtual address space layout. We will cover what that actually does in the next chapter.
 
 ## The Slab Allocator
 
@@ -685,18 +699,18 @@ Let's put some numbers on it. A system with 1000 active processes, each with a p
 
 This is not a new problem. Jeff Bonwick introduced the Slab allocator in 1994 in a paper literally titled "The Slab Allocator: An Object-Caching Kernel Memory Allocator." 
 
-The core idea: for each type of object you allocate frequently, maintain a dedicated pool that divides PMM pages into slots of that object's size. Hand out slots, take them back, return whole pages to the PMM only when they are completely empty. No per-object PMM calls. No power-of-two rounding waste.
+The core idea is that for each type of object you allocate frequently, we maintain a dedicated pool that divides PMM pages into slots of that object's size. Then, we hand out these slots, take them back, and return whole pages to the PMM only when they are completely empty.
 
 GatOS's implementation lives in [`kernel/memory/slab.h`](/src/kernel/memory/slab.h) and [`kernel/memory/slab.c`](/src/kernel/memory/slab.c).
 
 >[!NOTE]
-> Fun fact (again)! The Linux kernel's slab allocator has gone through several generations. The original "SLAB" allocator was eventually supplemented by "SLUB" (a simplified, more performant version) and "SLOB" (a simple, compact version for memory-constrained systems). All three exist in the Linux kernel simultaneously, selectable at compile time. We are implementing something much closer to the original SLAB concept, which is perfectly appropriate for a single-core kernel.
+> Fun fact! The Linux kernel's slab allocator has gone through several generations. The original "SLAB" allocator was eventually supplemented by "SLUB" (a simplified, more performant version) and "SLOB" (a simple, compact version for memory-constrained systems). For years, all three lived in the kernel side by side, selectable at compile time. Then SLOB got the axe in Linux 6.4, SLAB followed in 6.8, and SLUB is the last one standing. We are implementing something much closer to the original SLAB concept, which I believe to be very very cool.
 
 ### Two Core Structures
 
 Everything in the Slab allocator flows through two structures: the **cache** and the **slab**.
 
-A **cache** (`slab_cache_t`) represents a pool of identically-sized objects. You create one cache per type of thing you want to allocate efficiently. All VMM region tracking structures go in one cache. All process descriptors go in another. All scheduler queue nodes in a third. The cache is the logical container, meaning it holds all the slabs backing that object type and manages allocation from them:
+A **cache** (`slab_cache_t`) represents a pool of identically-sized objects. You create one cache per type of thing you want to allocate efficiently. In GatOS, the VMM's region tracking structures go in one cache, its address space descriptors in another, and the heap's bookkeeping in a third. The cache is the logical container, meaning it holds all the slabs backing that object type and manages allocation from them:
 
 ```c
 struct slab_cache {
@@ -719,11 +733,13 @@ struct slab_cache {
 };
 ```
 
-`user_size` is what the caller asked for. `obj_size` is the actual slot size after accounting for the allocation header and alignment padding. The distinction matters: if you create a cache for 32-byte objects but internal overhead bumps the slot size to 48 bytes, allocating an object wastes 16 bytes per slot. These two fields track both numbers so callers can inspect them and the allocator can make accurate memory accounting decisions.
+- `user_size` is what the caller asked for.
+
+- `obj_size` is the actual slot size after accounting for the allocation header and alignment padding. The distinction matters here, because if you create a cache for 32-byte objects but internal overhead bumps the slot size to 48 bytes, allocating an object wastes 16 bytes per slot. These two fields track both numbers so callers can inspect them and the allocator can make accurate memory accounting decisions.
 
 - `slabs_empty`, `slabs_partial`, and `slabs_full` are the three doubly-linked lists of slabs. We will talk about these states shortly, they are the heart of how the allocator decides where to allocate from.
 
-`spinlock_t lock` protects the per-cache state. This is a finer-grained lock than the PMM's single global lock. Multiple caches can be accessed concurrently by different parts of the kernel without contending on a single lock. There is also a global `slab_list_lock` that protects the global list of all caches, separate from any individual cache lock.
+- `spinlock_t lock` protects the per-cache state. This is a finer-grained lock than the PMM's single global lock, and for good reason. Multiple caches can be accessed concurrently by different parts of the kernel without contending on a single lock. There is also a global `slab_list_lock` that protects the global list of all caches, separate from any individual cache lock.
 
 A **slab** (`slab_t`) represents one PMM page that has been carved into fixed-size object slots:
 
@@ -742,9 +758,13 @@ typedef struct slab {
 } slab_t;
 ```
 
-`capacity` is the total number of object slots that fit in this slab. `in_use` is how many are currently allocated. `freelist` points to the first free slot inside the slab. `slab_phys` is the physical address of the underlying PMM page, needed when returning the page on slab destruction. `list_id` records which of the three lists this slab currently lives on, `SLAB_LIST_EMPTY`, `SLAB_LIST_PARTIAL`, or `SLAB_LIST_FULL`.
+- `capacity` is the total number of object slots that fit in this slab. 
+- `in_use` is how many are currently allocated. 
+- `freelist` points to the first free slot inside the slab. 
+- `slab_phys` is the physical address of the underlying PMM page, needed when returning the page on slab destruction. 
+- `list_id` records which of the three lists this slab currently lives on (`SLAB_LIST_EMPTY`, `SLAB_LIST_PARTIAL`, or `SLAB_LIST_FULL`).
 
-The `next` and `prev` pointers make this another doubly-linked list for O(1) removal during list transitions. You are seeing a theme here.
+The `next` and `prev` pointers make this another doubly-linked list for O(1) removal during list transitions. You might be seeing the theme here.
 
 ### Slab Layout: Header at the Front
 
@@ -765,7 +785,7 @@ static slab_t* slab_allocate_page(slab_cache_t* cache) {
 }
 ```
 
-`PHYSMAP_P2V(phys)` gives us the virtual address of the newly allocated PMM page, and we cast it straight to `slab_t*`. The slab header occupies the first `sizeof(slab_t)` bytes. Object slots begin immediately after, starting from `(uint8_t*)slab + metadata_size`. No separate allocation. No extra PMM call. One PMM page, one slab header, the rest is slots.
+`PHYSMAP_P2V(phys)` gives us the virtual address of the newly allocated PMM page, and we cast it straight to `slab_t*`. The slab header occupies the first `sizeof(slab_t)` bytes. Object slots begin immediately after, starting from `(uint8_t*)slab + metadata_size`. No separate allocation, no extra PMM call. One PMM page, one slab header, the rest is slots.
 
 The number of slots is computed from how much space remains after the header:
 
@@ -847,7 +867,7 @@ static slab_cache_t* slab_alloc_cache_struct(void) {
 }
 ```
 
-A slot whose `magic` is set belongs to a live cache, so we skip it. The first one that isn't gets cleared and handed out. Destroying a cache clears its magic, which frees the slot up again. No allocation, no bootstrapping problem, and the whole table costs a couple KiB that are part of the kernel image anyway.
+A slot whose `magic` is set belongs to a live cache, so we skip it. The first one that isn't gets cleared and handed out. Destroying a cache clears its magic, which frees the slot up again. Sometimes the easiest solution is what you should be going for, and in this case, the whole table costs a couple KiB that are part of the kernel image anyway.
 
 ### The Object Freelist
 
@@ -862,7 +882,7 @@ typedef struct slab_free_obj {
 } slab_free_obj_t;
 ```
 
-`magic` is `0xFEEDF00D`. `next` points to the next free slot in this slab (as a virtual pointer, since we are in C land and the physmap is active). The two `red_zone` fields flanking `next` are both `0xDEADFA11`. If a write overflow from an adjacent allocated slot clobbers either red zone, we detect it the next time `validate_free_obj` runs.
+`magic` is `0xFEEDF00D` (no pun here, sorry, hex only has so many digits I can use). `next` points to the next free slot in this slab (as a virtual pointer, since we are in C land and the physmap is active). The two `red_zone` fields flanking `next` are both `0xDEADFA11`. If a write overflow from an adjacent allocated slot clobbers either red zone, we detect it the next time `validate_free_obj` runs.
 
 When a new slab is created, all slots are chained into a freelist in reverse order:
 
@@ -931,7 +951,7 @@ A double-free (freeing the same object twice) will see `SLAB_FREE_MAGIC` where i
 
 ### Finding the Slab from an Object Pointer
 
-Here is a genuinely clever trick. When freeing an object, we need to know which slab it came from. The obvious approach is to store a back-pointer to the slab in the allocation header. But there is a cleaner way that costs nothing:
+Here is a genuinely clever trick. When freeing an object, we need to know which slab it came from. The obvious approach is to store a back-pointer to the slab in the allocation header. But there is a smarter play here:
 
 ```c
 static slab_t* get_slab_from_obj(void* obj) {
@@ -949,9 +969,11 @@ static slab_t* get_slab_from_obj(void* obj) {
 }
 ```
 
+Ah, the everlasting beauty of bit manipulation.
+
 `addr & ~(PAGE_SIZE - 1)` masks off the low 12 bits, rounding down to the nearest 4 KB page boundary. Because the slab header lives at the very start of its PMM page, and PMM pages are always 4 KB aligned, this lands directly on the `slab_t` header. We validate the magic to confirm it is actually a slab, and we are done.
 
-No back-pointers. No extra storage. Page alignment does the work for free. This is one of those tricks that feels obvious in retrospect but takes a moment to appreciate the first time you see it.
+Things like these are what makes it all worth it for kernel devs, as I am starting to understand. And this is one of those tricks that feels obvious in retrospect but takes a moment to appreciate the first time you see it. Here, page alignment does our work for free. 
 
 ### The Three List States
 
@@ -976,7 +998,6 @@ if (cache->slabs_partial) {
         spinlock_release(&cache->lock, flags);
         return SLAB_ERR_NO_MEMORY;
     }
-    slab_add_to_list(&cache->slabs_empty, slab, SLAB_LIST_EMPTY);
 }
 ```
 
@@ -984,7 +1005,7 @@ Why prefer partial over empty? Because using a partial slab increases the densit
 
 We only pull from an empty slab when no partial exists, and we only call `pmm_alloc` when there are no empty slabs at all.
 
-After allocating from a slab, its fill level may have changed, so we put it on the list it now belongs on. That's `slab_relist`'s job:
+A brand new slab isn't on any list yet. That's fine, because after allocating from a slab (new or not), its fill level may have changed anyway, so we put it on the list it now belongs on. That's `slab_relist`'s job:
 
 ```c
 static void slab_relist(slab_cache_t* cache, slab_t* slab) {
@@ -1010,7 +1031,7 @@ static void slab_relist(slab_cache_t* cache, slab_t* slab) {
 
 * The two arrays line up with the `SLAB_LIST_*` ids, so `lists[id]` is that list and `counts[id]` is its counter in the stats. Index `0` is `SLAB_LIST_NONE`, a slab that isn't on any list yet, hence the `NULL`.
 * `to` is where the slab *should* be, judging by `in_use`. `from` is where it is now.
-* If those match, nothing to do. That's the common case: most allocations don't change a slab's state.
+* If those match, nothing to do. That's the common case, since most allocations don't change a slab's state.
 * Otherwise, we take it off its old list and put it on the new one, counters included.
 
 The `list_id` field on the slab is critical here. Without it, moving a slab between lists would require knowing which list it came from, which would mean scanning all three. With `list_id`, we know exactly where to remove it from in O(1).
@@ -1051,11 +1072,14 @@ We clear the magic before calling `pmm_free` to help detect dangling references.
 
 ### Why Slab Must Come Before the VMM
 
-The Virtual Memory Manager we will build in the next chapter needs to track virtual memory regions: their base address, length, flags, associated physical backing, and relationships with other regions. These tracking structures are small objects (a few dozen bytes each) and there can be many thousands of them on a system with heavy virtual memory usage.
+The Virtual Memory Manager we will build in the next chapter needs to track virtual memory regions and their attributes, such as their base address, length, flags, associated physical backing, and relationships with other regions. These tracking structures are small objects (a few dozen bytes each) and there can be many thousands of them on a system with heavy virtual memory usage.
 
-If the VMM were initialized before the Slab allocator, it would have two bad options: allocate an entire PMM page per tracking structure (catastrophically wasteful), or implement its own bespoke small allocator (reinventing the wheel badly). Neither is acceptable.
+If the VMM were initialized before the Slab allocator, it would have two bad options: 
 
-The Slab allocator, by contrast, has zero dependency on the VMM. It uses PMM pages directly and accesses them through the physmap. It needs nothing that only the VMM can provide.
+1. Allocate an entire PMM page per tracking structure (catastrophically wasteful)
+2. Implement its own bespoke small allocator (reinventing the wheel badly)
+
+Neither is acceptable. The Slab allocator, by contrast, has zero dependency on the VMM. It uses PMM pages directly and accesses them through the physmap. It needs nothing that only the VMM can provide.
 
 This forces the ordering:
 
@@ -1167,6 +1191,6 @@ QEMU_LOG("Initialized slab allocator", TOTAL_DBG);
 
 Each step enables the next. The physmap (Chapter 5) was a prerequisite for the PMM. The PMM is a prerequisite for the Slab. The Slab is a prerequisite for the VMM. Spinlocks (Chapter 6) were a prerequisite for all three. Without them, concurrent access would corrupt every data structure we just built.
 
-You can also appreciate now why the crash console needed no allocator at all. It was built before any of this existed, operating on nothing but a framebuffer pointer and a handful of static variables. This chapter's entire infrastructure was built *on top of* that guarantee. If something in the PMM initialization fails, `panic` fires and the crash console shows you exactly where and why. No heap, no slab, no VMM required.
+You can also appreciate now why the crash console needed no allocator at all. It was built before any of this existed, operating on nothing but a framebuffer pointer and a handful of static variables. This chapter's entire infrastructure was built *on top of* that guarantee. If something in the PMM initialization fails, `panic` fires and the crash console shows you exactly where and why.
 
-In the next chapter, you better strap in, because we are going straight for the boss fight. We are in a position to explain, motivate, and build the most complex subsystem in kernel dev, and it's none other than the VMM.
+In the next chapter, you better strap in, because we are going straight for the boss fight. We are in a position to explain, motivate, and build the most complex subsystem in kernel development, and it's none other than the VMM.
