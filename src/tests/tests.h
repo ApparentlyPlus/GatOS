@@ -1,7 +1,7 @@
 /*
  * tests.h - Header file for kernel functionality tests
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #pragma once

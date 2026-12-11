@@ -3,7 +3,7 @@
  *
  * Timing thresholds are derived at runtime from a calibration pass.
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #include <arch/x86_64/cpu/interrupts.h>

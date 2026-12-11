@@ -1,7 +1,7 @@
 /*
  * test_pmm.c - Physical Memory Manager Validation Suite
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #include <arch/x86_64/memory/paging.h>

@@ -1,7 +1,7 @@
 /*
  * test_tty.c - TTY Subsystem Validation Suite
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #include <kernel/drivers/tty.h>

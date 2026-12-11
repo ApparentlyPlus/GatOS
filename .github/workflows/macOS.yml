@@ -11,17 +11,31 @@ on:
 
 jobs:
   macos-test:
-    runs-on: self-hosted
-    
+    name: Build & Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple Silicon and Intel, the two toolchain users actually run
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
+
+    # run.py needs 3.12+ (nested f-string quotes), pinned like the Linux and Windows jobs
+    - name: Set up Python 3.13
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
 
     - name: Install Toolchain
       run: python setup.py
 
     - name: Build and Run Kernel (Headless)
-      run: python run.py test headless timeout=15s
+      # QEMU runs without acceleration on hosted runners, so give the suite more room than 15s
+      run: python run.py test headless timeout=30s
 
     - name: Parse Test Results
       shell: bash
@@ -65,5 +79,5 @@ jobs:
       if: failure()
       uses: actions/upload-artifact@v4
       with:
-        name: debug-log-macos
+        name: debug-log-${{ matrix.os }}
         path: debug.log

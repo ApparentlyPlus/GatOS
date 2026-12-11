@@ -3,7 +3,7 @@
  *
  * Boundary-tag allocator, one arena per mmap. Mirrors the kernel heap.c.
  *
- * Author: Claude Code
+ * Author: Claude Opus 5.5
  */
 
 #include <ulibc/stdlib.h>

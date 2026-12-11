@@ -1,7 +1,7 @@
 /*
  * test_slab.c - Slab Allocator Validation Suite
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #include "tests.h"

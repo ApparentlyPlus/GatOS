@@ -1,7 +1,7 @@
 /*
  * test.c - Entry point for the GatOS 64-bit kernel test build
  *
- * Author: u/ApparentlyPlus, Claude Code
+ * Author: u/ApparentlyPlus, Claude Opus 5.5
  */
 
 #ifdef TEST_BUILD

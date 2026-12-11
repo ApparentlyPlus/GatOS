@@ -1,7 +1,7 @@
 /*
  * dashboard.c - Live Kernel Dashboard
  *
- * Author: u/ApparentlyPlus, ChatGPT Codex 5.4 (look dude, there was no way I was writing all this by hand)
+ * Author: u/ApparentlyPlus, GPT 6 Luna (look dude, there was no way I was writing all this by hand)
  */
 
 #include <kernel/drivers/dashboard.h>

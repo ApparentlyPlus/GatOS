@@ -4,7 +4,7 @@
  * Checks the state the early boot code leaves behind: the identity map is gone,
  * the physmap is laid out the way paging.c says, and the IDT points where it should.
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #include <arch/x86_64/memory/paging.h>

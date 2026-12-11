@@ -1,7 +1,7 @@
 /*
  * test_heap.c - Kernel Heap Manager Validation Suite (White-Box)
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #include <kernel/memory/heap.h>

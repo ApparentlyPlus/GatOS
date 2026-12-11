@@ -1,7 +1,7 @@
 /*
  * test_input.c - PS/2 Controller and Keyboard Validation Suite
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #include <kernel/drivers/keyboard.h>

@@ -13,7 +13,7 @@
  * Whatever a test logs on its way (subsystem errors, failed assertions) shows up indented
  * under its name, and the verdict lines up with the others either way.
  *
- * Author: Claude Code
+ * Author: u/ApparentlyPlus (Proofreading), Claude Opus 5.5
  */
 
 #include <tests/tests.h>
